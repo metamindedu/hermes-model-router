@@ -3,7 +3,7 @@ title: 라우팅 시작 단계의 Hermes 호환성
 created: 2026-10-11
 updated: 2026-10-11
 type: concept
-sources: [../../PLAN.md, ../../README.md]
+sources: [../../README.md]
 ---
 
 # 라우팅 시작 단계의 Hermes 호환성

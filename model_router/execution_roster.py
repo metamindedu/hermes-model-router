@@ -238,7 +238,7 @@ class ExecutionRoster:
         # here; disposable prototype fixtures may inject a factory explicitly.
         # Separately, list() reads scalar route reports from THIS origin's
         # async-delegation ledger for already hook-bound rows (delegation_reports):
-        # read-only, fail-closed, outside the hook lock. See PLAN.md / SECURITY.md.
+        # read-only, fail-closed, outside the hook lock. See SECURITY.md.
         self._metadata_factory: Callable[[Path], Any] | None = None
         # Per-instance optimization only (not shared holder state): units that can
         # never produce a route report are not re-read on every poll.

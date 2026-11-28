@@ -2,7 +2,7 @@
 
 Model Router assigns a profile's native `delegate_task` work by task slot and exposes model settings in Hermes Desktop. A separate, opt-in `profile_task` tool attaches to Gateway-owned target sessions. This is an independent NewMetaW plugin, not a Hermes core fork or a NousResearch bundled plugin.
 
-[한국어 안내](#한국어-안내) · [Installation](INSTALL.md) · [Security and disclosures](SECURITY.md) · [Release notes](docs/releases/v0.18.1.md) · [MIT license](LICENSE)
+[한국어 안내](#한국어-안내) · [Installation](INSTALL.md) · [Security and disclosures](SECURITY.md) · [Release notes](docs/releases/v0.18.2.md) · [MIT license](LICENSE)
 
 ## Task slots and runtime limits
 
@@ -127,6 +127,8 @@ An empty allowlist description uses the target's native introduction. A nonempty
 - Install scanning can report CAUTION for fixed subprocess execution and the manual repair script. Admission/installation must inspect those warnings; the plugin does not disable the scanner.
 
 For the two Windows real-CLI fixture tests, set `HERMES_TEST_CLI` to the absolute path of a genuine installed Hermes launcher when isolating `HOME`/`LOCALAPPDATA`. This is a test-only locator; native trust checks and all temporary-home write assertions remain unchanged. Tests without a real compatible launcher are explicitly skipped.
+
+Real-core tests that need a Hermes source checkout read `HERMES_AGENT_ROOT` (absolute checkout path) and skip when it is absent. Fixture directories use `HERMES_TEST_SCRATCH` when set, otherwise the system temporary directory.
 
 Use an isolated test environment with the corresponding Hermes source/dependencies available. The full native integration suite is host-dependent; do not interpret a missing Hermes checkout as runtime success.
 

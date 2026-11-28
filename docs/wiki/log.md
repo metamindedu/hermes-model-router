@@ -1,8 +1,12 @@
 # Wiki Log
 
+## 2026-11-29 | public-package hygiene (v0.18.2)
+
+Removed internal development plans, a local profile audit snapshot, internal handoff notes and environment-specific test paths from the public package at this commit. Earlier public commits remain in history unchanged. No runtime, settings, timeout or storage behavior changed.
+
 ## 2026-11-28 | task-slots (v0.18.1)
 - 사용자지정 슬롯을 삭제하면 각 프로필의 그 슬롯 시간 제한도 함께 지운다. 같은 ID를 다시 정의해도 이전 제한을 물려받지 않는다. 정의 저장 뒤 제한 삭제가 실패하면 `partial`로 보고하고, 다음 사용자지정 슬롯 저장이 남은 제한을 먼저 지운다.
-- 운영 반영 후 v0.18.0 동작 확인: 재시작 뒤 모든 슬롯 7200초, 11개 프로필 준비 완료, Desktop 설정 화면 정상(사용자 확인).
+- 운영 반영 후 v0.18.0 동작 확인: 재시작 뒤 모든 슬롯 7200초, 모든 로컬 프로필 준비 완료, Desktop 설정 화면 정상(사용자 확인).
 
 ## 2026-11-28 | task-slots, total-runtime-limits
 - v0.18에서 Heavy/Light 구분을 제거했다. 설정하지 않은 슬롯은 Main 모델과 2시간(7200초) 기본값을 쓴다. 슬롯의 `0`은 그 슬롯만 제한 없음이고 일반·프로필 위임의 기본값은 별도로 `0`이다.
@@ -12,7 +16,7 @@
 ## 2026-11-17 | task-slots
 - 사용자 결정: 작업 모델을 Heavy/Light 상속이 아니라 슬롯마다 직접 지정한다. 예비 모델도 처음부터 슬롯별이다. `설계 · 간단`은 슬롯으로 두지 않는다. 라우팅 켜기/끄기는 화면에서 빼고 저장된 값만 유지한다. 운영자 추가 슬롯(최대 4개)은 다음 단계다.
 - 처음 범위는 소스와 격리 검증이었고, 이후 사용자 승인으로 v0.11.0 커밋과 로컬 설치까지 진행한다. 태그·GitHub 릴리스·카탈로그 고정은 포함하지 않는다.
-- 커밋 검수에서 상태 응답이 Hermes CLI 출력 한도(48,000자)를 넘는 것이 확인되어(실제 11개 프로필에서 50,866자) 상태를 나눠 읽도록 고쳤다.
+- 커밋 검수에서 상태 응답이 Hermes CLI 출력 한도(48,000자)를 넘는 것이 확인되어(실제 다중 프로필에서 50,866자) 상태를 나눠 읽도록 고쳤다.
 
 ## 2026-11-17 | model-selection
 - 사용자 요청: 설정 화면의 모델 선택 UI/UX 개선. 공급자·모델·강도 자유 입력을 호스트 모델 메뉴와 강도 선택으로 바꾸고 ID 직접 입력은 접힌 영역에 남긴다. 이번 범위는 소스와 격리 검증이며 커밋·릴리스·설치는 포함하지 않는다.
@@ -93,7 +97,7 @@
 
 ## 2026-09-30 | fallback-boundaries
 - 폴백 관리 계약(일반 대화/코딩 라우팅 분리, OFF는 두 키 모두 비움, 승인·비용 확인)과 오류 판정 원칙을 기록.
-- OpenAI Codex 구독 소진(약 101시간)으로 고정 모델 위임 자식이 전면 실패한 사건과 `scoped_fallback_chain` 상속 규칙을 기록. 위임 폴백 관리는 사용자 요청으로 후속 단계에 추가.
+- 구독 쿼터 소진(장시간)으로 고정 모델 위임 자식이 전면 실패한 사건과 `scoped_fallback_chain` 상속 규칙을 기록. 위임 폴백 관리는 사용자 요청으로 후속 단계에 추가.
 - 검증 환경 함정(테스터 인터프리터 ≠ 제품 런타임, 깊은 attempt 경로와 Windows 260자, 상속 `VIRTUAL_ENV` 오염)을 기록.
 
 ## 2026-09-30 | correction

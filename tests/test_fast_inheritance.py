@@ -1,13 +1,15 @@
 """RED/GREEN unit contracts for plugin-owned Fast inheritance.
 
-Every fixture is contained under Claire's explicit scratch directory.
+Every fixture is contained under an explicit test scratch directory.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import math
+import os
 import shutil
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -16,7 +18,7 @@ import pytest
 
 from model_router import fast_inheritance as fi
 
-SCRATCH = Path("C:/Users/ovpow/AppData/Local/hermes/profiles/claire/cache/scratch")
+SCRATCH = Path(os.environ.get("HERMES_TEST_SCRATCH") or tempfile.gettempdir())
 
 
 @pytest.fixture

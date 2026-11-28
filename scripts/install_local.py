@@ -77,7 +77,7 @@ def main(argv=None):
     if not launcher.is_file():
         raise RuntimeError("Stable Hermes launcher missing")
     timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup = root / "profiles/claire/backups" / ("model-router-install-" + timestamp)
+    backup = root / "backups" / ("model-router-install-" + timestamp)
     backup.mkdir(parents=True, exist_ok=False)
     receipt = {"started": timestamp, "backup": str(backup), "completed": [], "status": "in_progress"}
     receipt_file = backup / "receipt.json"

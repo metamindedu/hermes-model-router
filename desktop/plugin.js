@@ -6564,7 +6564,7 @@ export function ProfileJobsPanel({ ctx, scope, observer, executionData, refreshE
 export default {
   id: PLUGIN_ID,
   name: '모델 및 라우팅',
-  version: '0.18.1',
+  version: '0.18.2',
   defaultEnabled: false,
   register(ctx) {
     preparationStorage = ctx.storage || null

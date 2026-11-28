@@ -3,7 +3,7 @@ title: 모델 관리와 코딩 라우팅의 프로필 경계
 created: 2026-09-29
 updated: 2026-11-28
 type: concept
-sources: [../../PLAN.md, ../../docs/profile-audit.json]
+sources: [../../README.md, ../../SECURITY.md]
 ---
 
 # 프로필 경계

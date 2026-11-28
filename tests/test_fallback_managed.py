@@ -1,6 +1,7 @@
 """Native managed-overlay and interleaving regressions against real Hermes readers."""
 import copy
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,10 @@ CHAIN = [{"provider": "xiaomi", "model": "mimo-test"}]
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend('C:/Users/ovpow/AppData/Local/hermes/hermes-agent')
+    core = os.environ.get('HERMES_AGENT_ROOT', '').strip()
+    if not core or not Path(core).is_dir():
+        pytest.skip('HERMES_AGENT_ROOT must point at a Hermes source checkout')
+    monkeypatch.syspath_prepend(core)
     monkeypatch.setenv('HERMES_DISABLE_LAZY_INSTALLS', '1')
     root = make_home(tmp_path)
     managed = tmp_path / 'managed'

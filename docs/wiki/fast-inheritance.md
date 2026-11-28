@@ -3,7 +3,7 @@ title: 세션 Fast 상속과 복귀 관측 경계
 created: 2026-10-10
 updated: 2026-11-28
 type: concept
-sources: [../../FAST_INHERITANCE_PLAN.md, ../../README.md]
+sources: [../../README.md]
 ---
 
 # 세션 Fast 상속과 복귀 관측 경계

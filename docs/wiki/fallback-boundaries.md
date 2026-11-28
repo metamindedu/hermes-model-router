@@ -3,7 +3,7 @@ title: 폴백 운영 경계
 created: 2026-09-30
 updated: 2026-11-28
 type: concept
-sources: [../../FALLBACK_PLAN.md, ../../PLAN.md, ../../.private/fallback-live-audit.json]
+sources: [../../README.md, ../../SECURITY.md]
 ---
 
 # 폴백 운영 경계

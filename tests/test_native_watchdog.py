@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -177,7 +178,10 @@ def test_registration_uses_public_hook_and_middleware_apis_with_profile_limit(tm
 
 
 def test_real_hermes_plugin_context_dispatches_registered_watchdog_hooks(tmp_path, monkeypatch):
-    core = Path("C:/Users/ovpow/AppData/Local/hermes/hermes-agent")
+    core = os.environ.get("HERMES_AGENT_ROOT", "").strip()
+    if not core or not Path(core).is_dir():
+        pytest.skip("HERMES_AGENT_ROOT must point at a Hermes source checkout")
+    core = Path(core)
     root = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(core))
     pytest.importorskip("ruamel.yaml", reason="Hermes core plugin manager requires its installed YAML dependency")
