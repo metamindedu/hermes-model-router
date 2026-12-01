@@ -1,5 +1,8 @@
 # Wiki Log
 
+## 2026-12-01 | bounded advisor bindings (v0.19.1)
+The advisor guard's process-wide session/subagent bindings now expire after 24 hours and are capped at 4,096 per kind per profile (active pins may temporarily exceed that cap; release trims it), with in-flight children pinned and old set-style bindings migrated on reload. No settings, tool schema or 300-second advisor budget changed.
+
 ## 2026-12-01 | always-on routing policy (v0.19.0)
 
 The plugin registers a bounded `model-router.routing-policy` system prompt section for every profile; its content re-checks the current routing setting for each new session, so a routing toggle needs no plugin reload and a disabled profile renders no section. The section carries the direct-Main threshold, delegation criteria and required-review rule; delegated children skip it and the full policy remains the bundled skill. Cores without the section API keep the skill-only behavior. No settings, schema or storage change.

@@ -2,7 +2,7 @@
 
 Model Router assigns a profile's native `delegate_task` work by task slot and exposes model settings in Hermes Desktop. A separate, opt-in `profile_task` tool attaches to Gateway-owned target sessions. This is an independent NewMetaW plugin, not a Hermes core fork or a NousResearch bundled plugin.
 
-[한국어 안내](#한국어-안내) · [Installation](INSTALL.md) · [Security and disclosures](SECURITY.md) · [Release notes](docs/releases/v0.19.0.md) · [MIT license](LICENSE)
+[한국어 안내](#한국어-안내) · [Installation](INSTALL.md) · [Security and disclosures](SECURITY.md) · [Release notes](docs/releases/v0.19.1.md) · [MIT license](LICENSE)
 
 ## Task slots and runtime limits
 
@@ -51,6 +51,8 @@ New sessions on a routing-enabled profile also receive a bounded system prompt s
 ### Ask the advisor
 
 `ask_advisor(question, context)` consults the read-only `advise` slot at a decision point and returns in the same tool call. Pass the facts or excerpts needed; the advisor does not see the parent conversation. The tool explicitly sets a 300-second per-call limit. It skips dispatch if the slot resolves to the caller's provider and model. The guard blocks tools other than reading and lookup, and the advisor child cannot be continued. `delegate_task` refuses direct requests for `advise`. Advice is not a final review or permission to act.
+
+Since v0.19.1 the guard's process-wide session/subagent bindings are bounded: an in-flight advisor call pins its child ids, ids are retained for 24 hours from the call's return, and each profile retains at most 4,096 ids per kind (active pins can temporarily exceed this cap; release trims it). A return is not proof that a timed-out worker stopped, so the binding remains for that window. A plugin reload migrates the previous bindings and trims them to the cap.
 
 ## Settings, fallback and cost
 

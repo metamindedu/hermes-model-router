@@ -12,8 +12,11 @@ later ``continue`` of that child. The guard binds the child's exact native
 session and subagent ids from ``subagent_start`` and follows the session across
 compaction. Bindings live in a process-wide store that outlives a plugin reload,
 and any child whose goal carries the advisor marker is bound even without an
-in-flight call record. If the child of a call cannot be bound, its answer is
-discarded and the call reports the refusal.
+in-flight call record. The store is bounded: an in-flight call pins its ids,
+completed ids expire after 24 hours, and each profile keeps at most 4,096 ids
+per kind (an active pin may temporarily exceed that cap; release trims it).
+If the child of a call cannot be bound, its answer is discarded and the call
+reports the refusal.
 
 Nothing here writes settings or Hermes state; the bindings live in memory.
 """
@@ -28,6 +31,7 @@ from pathlib import Path
 import re
 import sys
 import threading
+import time
 import types
 from typing import Any, Callable, Mapping
 from uuid import uuid4
@@ -43,6 +47,13 @@ READ_ONLY_TOOLS = frozenset({
     "read_file", "search_files", "web_search", "web_extract", "skill_view", "skills_list", "vision_analyze",
 })
 ADVISE_TIMEOUT_SECONDS = 300
+# Bindings are process-wide so a reload keeps blocking a released advisor child.
+# They are bounded: an in-flight call's ids stay pinned, completed ids expire
+# after a generous continuation window, and each profile keeps at most this many
+# ids per kind (oldest first) so a long-lived Gateway cannot grow without bound.
+BINDING_TTL_SECONDS = 24 * 60 * 60
+BINDING_MAX_IDS = 4096
+BINDING_SWEEP_SECONDS = 60
 QUESTION_LIMIT = 4000
 CONTEXT_LIMIT = 24000
 # Every advisor child's goal starts with this marker. The goal is fixed text: the question rides in the
@@ -71,11 +82,41 @@ _ACTIVE_CALL: contextvars.ContextVar["_AdvisorCall | None"] = contextvars.Contex
 )
 
 
+class _BindingMap(dict):
+    """dict[id -> expiry] with the pre-reload set.add() alias.
+
+    A plugin reload can overlap an old hook that still calls ``.add()`` on the
+    previous set; accepting that call keeps the old guard working. ``active``
+    is the owning ``_Bindings`` active map, so the alias also honours the cap.
+    """
+
+    def __init__(self, *args: Any, active: dict[str, set[str]] | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.active = active if active is not None else {}
+
+    def add(self, value: str) -> None:
+        self[value] = time.monotonic() + BINDING_TTL_SECONDS
+        while len(self) > BINDING_MAX_IDS:
+            victim = next((key for key in self if key not in self.active), None)
+            if victim is None:
+                break  # All remaining ids are pinned; active pins may exceed the cap.
+            self.pop(victim, None)
+
+
 @dataclass
 class _Bindings:
     lock: threading.Lock = field(default_factory=threading.Lock)
-    sessions: set[str] = field(default_factory=set)
-    subagents: set[str] = field(default_factory=set)
+    sessions: _BindingMap = field(default_factory=_BindingMap)
+    subagents: _BindingMap = field(default_factory=_BindingMap)
+    # id -> set of call tokens currently keeping it pinned against the cap.
+    active_sessions: dict[str, set[str]] = field(default_factory=dict)
+    active_subagents: dict[str, set[str]] = field(default_factory=dict)
+    calls: dict[str, Any] = field(default_factory=dict)
+    next_sweep: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.sessions.active = self.active_sessions
+        self.subagents.active = self.active_subagents
 
 
 @dataclass
@@ -83,10 +124,41 @@ class _AdvisorCall:
     guard: "AdviseGuard"
     goal: str
     parent_session_id: str
+    token: str = field(default_factory=lambda: uuid4().hex)
     started: int = 0
     unbound: bool = False
     closed: bool = False
-    sessions: set[str] = field(default_factory=set)
+    pinned_sessions: set[str] = field(default_factory=set)
+    pinned_subagents: set[str] = field(default_factory=set)
+
+
+def _normalise_bindings(entry: Any) -> None:
+    """Migrate bindings created by an earlier plugin load without losing them.
+
+    Called with ``entry.lock`` held by ``_bindings``. An old guard's pinned
+    sets cannot be attributed to a surviving call, so they are dropped while
+    their ids remain bound in ``sessions``/``subagents`` for the TTL.
+    """
+    now = time.monotonic()
+    for name in ("active_sessions", "active_subagents"):
+        if not isinstance(getattr(entry, name, None), dict):
+            setattr(entry, name, {})
+    for name, active_name in (("sessions", "active_sessions"), ("subagents", "active_subagents")):
+        value = getattr(entry, name, None)
+        if isinstance(value, set):
+            value = _BindingMap({item: now + BINDING_TTL_SECONDS for item in value})
+            setattr(entry, name, value)
+        elif isinstance(value, dict) and not isinstance(value, _BindingMap):
+            value = _BindingMap(value)
+            setattr(entry, name, value)
+        elif not isinstance(value, dict):
+            value = _BindingMap()
+            setattr(entry, name, value)
+        value.active = getattr(entry, active_name)
+    if not isinstance(getattr(entry, "calls", None), dict):
+        entry.calls = {}
+    entry.next_sweep = 0.0
+    _prune(entry, now)
 
 
 def _bindings(home_key: str) -> Any:
@@ -101,7 +173,85 @@ def _bindings(home_key: str) -> Any:
         entry = store.homes.get(home_key)
         if entry is None:
             entry = store.homes[home_key] = _Bindings()
+        with entry.lock:
+            _normalise_bindings(entry)
         return entry
+
+
+def _pin(bindings: Any, kind: str, value: str, owner: str) -> None:
+    getattr(bindings, "active_" + kind).setdefault(value, set()).add(owner)
+
+
+def _unpin(bindings: Any, kind: str, value: str, owner: str) -> None:
+    active = getattr(bindings, "active_" + kind)
+    owners = active.get(value)
+    if owners is None:
+        return
+    owners.discard(owner)
+    if not owners:
+        active.pop(value, None)
+
+
+def _bound(bindings: Any, kind: str, value: str, now: float) -> bool:
+    """Whether an id is a live binding: pinned by a call, or not yet expired.
+
+    Read paths call this so an expired key is not treated as live just because
+    no new binding happened to trigger a prune. An expired unpinned key is
+    removed here; an expired key still pinned stays for its call.
+    """
+    mapping = getattr(bindings, kind)
+    active = getattr(bindings, "active_" + kind)
+    expires = mapping.get(value)
+    if expires is None:
+        return False
+    if expires <= now and value not in active:
+        mapping.pop(value, None)
+        return False
+    return True
+
+
+def _prune(bindings: Any, now: float) -> None:
+    """Drop expired ids and, beyond the per-kind cap, the oldest unpinned ids.
+
+    A size-only trim does not advance the shared TTL deadline: a map that keeps
+    exceeding the cap must not postpone expiry cleanup for the other map.
+    """
+    ttl_due = now >= bindings.next_sweep
+    for kind, active_kind in (("sessions", "active_sessions"), ("subagents", "active_subagents")):
+        mapping = getattr(bindings, kind)
+        active = getattr(bindings, active_kind)
+        if not ttl_due and len(mapping) <= BINDING_MAX_IDS:
+            continue
+        if ttl_due:
+            for key, expires in list(mapping.items()):
+                if expires <= now and key not in active:
+                    mapping.pop(key, None)
+        excess = len(mapping) - BINDING_MAX_IDS
+        if excess > 0:
+            for key in list(mapping):
+                if excess <= 0:
+                    break
+                if key not in active:
+                    mapping.pop(key, None)
+                    excess -= 1
+    if ttl_due:
+        bindings.next_sweep = now + BINDING_SWEEP_SECONDS
+
+
+def _remember(bindings: Any, kind: str, value: str, now: float) -> None:
+    getattr(bindings, kind)[value] = now + BINDING_TTL_SECONDS
+    _prune(bindings, now)
+
+
+def _advisor_goal(subagent_id: str) -> str:
+    """The core's live/recent goal for a subagent id, or "" when unknown.
+
+    A lookup failure is not "no record": the caller blocks the continuation
+    instead of treating an unreadable registry as permission.
+    """
+    from tools.delegate_tool_registry import get_subagent_attribution
+    record = get_subagent_attribution(subagent_id)
+    return str(record.get("goal") or "") if isinstance(record, dict) else ""
 
 
 def _identifier(value: Any) -> str | None:
@@ -187,36 +337,66 @@ class AdviseGuard:
     def on_subagent_start(self, **payload: Any) -> None:
         goal = payload.get("child_goal")
         call = _ACTIVE_CALL.get()
-        ours = (call is not None and call.guard is self and not call.closed and goal == call.goal
-                and payload.get("parent_session_id") == call.parent_session_id)
+        owned = (call is not None and call.guard is self and goal == call.goal
+                 and payload.get("parent_session_id") == call.parent_session_id)
         # A child carrying the advisor marker is bound even without this call record (a reload,
         # a rebuilt or continued child): binding too much only blocks more.
         marked = isinstance(goal, str) and GOAL_MARKER.match(goal) is not None
-        if not (ours or marked):
+        if not (owned or marked):
             return
         session_id = _identifier(payload.get("child_session_id"))
         subagent_id = _identifier(payload.get("child_subagent_id"))
         with self.bindings.lock:
+            now = time.monotonic()
+            # Re-check ownership under the lock: a release that won this lock
+            # must leave a late start bound by TTL only, never registered/pinned.
+            ours = owned and not call.closed
             if ours:
                 call.started += 1
+                self.bindings.calls[call.token] = call
+                if session_id is not None:
+                    _pin(self.bindings, "sessions", session_id, call.token)
+                    call.pinned_sessions.add(session_id)
+                if subagent_id is not None:
+                    _pin(self.bindings, "subagents", subagent_id, call.token)
+                    call.pinned_subagents.add(subagent_id)
             if session_id is not None:
-                self.bindings.sessions.add(session_id)
+                _remember(self.bindings, "sessions", session_id, now)
             if subagent_id is not None:
-                self.bindings.subagents.add(subagent_id)
+                _remember(self.bindings, "subagents", subagent_id, now)
             if session_id is None or subagent_id is None:
                 if ours:
                     call.unbound = True
                 return
-            if ours:
-                call.sessions.add(session_id)
 
     def on_post_compaction(self, session_id: Any = None, old_session_id: Any = None, **_: Any) -> None:
         new, old = _identifier(session_id), _identifier(old_session_id)
         if new is None or old is None:
             return
         with self.bindings.lock:
-            if old in self.bindings.sessions:
-                self.bindings.sessions.add(new)
+            now = time.monotonic()
+            if _bound(self.bindings, "sessions", old, now):
+                old_expires = self.bindings.sessions.get(old)
+                owners = list(self.bindings.active_sessions.get(old, ()))
+                for owner in owners:
+                    call = self.bindings.calls.get(owner)
+                    if call is not None:
+                        _pin(self.bindings, "sessions", new, owner)
+                        call.pinned_sessions.add(new)
+                if owners:
+                    # Pin first, then insert: otherwise a cap trim can evict the
+                    # new session before its owners protect it, leaving the guard
+                    # checking a session map that no longer contains it.
+                    _remember(self.bindings, "sessions", new, now)
+                elif old_expires is not None:
+                    # With no owner, a compaction inherits the old session's
+                    # absolute deadline instead of restarting the 24-hour
+                    # clock. An already later deadline on the target wins.
+                    current = self.bindings.sessions.get(new)
+                    self.bindings.sessions[new] = (
+                        old_expires if current is None or current < old_expires else current
+                    )
+                    _prune(self.bindings, now)
 
     def pre_tool_call(self, tool_name: Any = None, args: Any = None, session_id: Any = None,
                       task_id: Any = None, **_: Any) -> Any:
@@ -224,17 +404,25 @@ class AdviseGuard:
             with self.bindings.lock:
                 # The child's conversation task id is its subagent id and survives a session rotation
                 # whose compaction event was lost.
-                bound = ((isinstance(session_id, str) and session_id in self.bindings.sessions)
-                         or (isinstance(task_id, str) and task_id in self.bindings.subagents))
+                now = time.monotonic()
+                bound = ((isinstance(session_id, str) and _bound(self.bindings, "sessions", session_id, now))
+                         or (isinstance(task_id, str) and _bound(self.bindings, "subagents", task_id, now)))
                 if bound:
                     if tool_name in READ_ONLY_TOOLS:
                         return None
                     return {"action": "block", "message": BLOCK_MESSAGE.format(tools=", ".join(sorted(READ_ONLY_TOOLS)))}
                 if tool_name == "delegate_task" and isinstance(args, dict):
                     action, target = args.get("action"), args.get("subagent_id")
-                    if (isinstance(action, str) and action.strip().lower() == "continue"
-                            and isinstance(target, str) and target.strip() in self.bindings.subagents):
-                        return {"action": "block", "message": CONTINUE_BLOCK_MESSAGE}
+                    if isinstance(action, str) and action.strip().lower() == "continue" and isinstance(target, str):
+                        target = target.strip()
+                        if _bound(self.bindings, "subagents", target, now):
+                            return {"action": "block", "message": CONTINUE_BLOCK_MESSAGE}
+                        try:
+                            goal = _advisor_goal(target)
+                        except Exception:
+                            return {"action": "block", "message": CONTINUE_BLOCK_MESSAGE}
+                        if GOAL_MARKER.match(goal):
+                            return {"action": "block", "message": CONTINUE_BLOCK_MESSAGE}
             return None
         except Exception:
             # Block on our own internal errors, whatever the host does with a raising hook.
@@ -294,9 +482,33 @@ class AdviseGuard:
         try:
             raw = self.run_delegation(request, parent, kwargs)
         finally:
-            call.closed = True
-            _ACTIVE_CALL.reset(token)
+            try:
+                self._release_call(call)
+            finally:
+                _ACTIVE_CALL.reset(token)
         return self._result(call, raw)
+
+    def _release_call(self, call: "_AdvisorCall") -> None:
+        try:
+            with self.bindings.lock:
+                # Close under the same lock the start hook uses, so a start
+                # that lost the race cannot register a closed call.
+                call.closed = True
+                now = time.monotonic()
+                for session_id in call.pinned_sessions:
+                    _unpin(self.bindings, "sessions", session_id, call.token)
+                    # A synchronous return is not proof the worker stopped: a
+                    # timed-out dispatch can leave its thread running. Keep the
+                    # binding for a fresh TTL from this return; only the cap pin
+                    # is released.
+                    self.bindings.sessions[session_id] = now + BINDING_TTL_SECONDS
+                for subagent_id in call.pinned_subagents:
+                    _unpin(self.bindings, "subagents", subagent_id, call.token)
+                    self.bindings.subagents[subagent_id] = now + BINDING_TTL_SECONDS
+                self.bindings.calls.pop(call.token, None)
+                _prune(self.bindings, now)
+        except Exception:
+            logger.debug("advisor binding release failed", exc_info=True)
 
     def _refused(self, message: Any) -> str:
         text = _refusal_text(message)

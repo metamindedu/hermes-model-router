@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -406,3 +407,254 @@ def test_the_route_gate_refuses_an_asker_other_than_the_calling_parent(env):
     guard.ready = True
     guard.tool({'question': 'q'}, session_id='parent-1')
     assert seen == {'child': False, 'asker': True}
+
+# ---- bounded retention -----------------------------------------------------------------------
+
+def test_binding_store_is_bounded_and_pins_the_active_child(tmp_path, monkeypatch):
+    monkeypatch.setattr(ag, 'BINDING_TTL_SECONDS', 3600)
+    monkeypatch.setattr(ag, 'BINDING_MAX_IDS', 10)
+    monkeypatch.setattr(ag, 'BINDING_SWEEP_SECONDS', 0)
+    seen = {}
+
+    def run(request, owner, kwargs):
+        goal = request['tasks'][0]['goal']
+        guard.on_subagent_start(parent_session_id=owner.session_id, child_session_id='active-child',
+                                child_subagent_id='active-sa', child_goal=goal)
+        for index in range(50):
+            guard.on_subagent_start(parent_session_id='someone', child_session_id=f'c{index}',
+                                    child_subagent_id=f's{index}', child_goal=ag._goal(f'{index:012x}'))
+        seen['active'] = (len(guard.bindings.active_sessions), len(guard.bindings.active_subagents))
+        seen['active_block'] = guard.pre_tool_call(tool_name='terminal', args={}, session_id='active-child')['action']
+        seen['continue_block'] = guard.pre_tool_call(
+            tool_name='delegate_task', args={'action': 'continue', 'subagent_id': 'active-sa'},
+            session_id='parent-1')['action']
+        return json.dumps({'results': [{'status': 'completed', 'summary': 'ok'}]})
+
+    guard, _, _ = make_guard(tmp_path, run=run)
+    reply = json.loads(guard.tool({'question': 'q'}, session_id='parent-1'))
+    assert reply['status'] == 'ok'
+    assert seen == {'active': (1, 1), 'active_block': 'block', 'continue_block': 'block'}
+    assert len(guard.bindings.sessions) <= 10 and len(guard.bindings.subagents) <= 10
+    assert guard.bindings.active_sessions == {} and guard.bindings.active_subagents == {}
+    assert guard.bindings.calls == {}
+    # The newest ordinary id survives the cap; the active child was never evicted.
+    assert guard.pre_tool_call(tool_name='terminal', args={}, session_id='c49')['action'] == 'block'
+
+
+def test_expired_bindings_are_pruned_and_no_longer_block(tmp_path, monkeypatch):
+    monkeypatch.setattr(ag, 'BINDING_TTL_SECONDS', 0.01)
+    monkeypatch.setattr(ag, 'BINDING_SWEEP_SECONDS', 0)
+    guard, _, _ = make_guard(tmp_path)
+    guard.on_subagent_start(parent_session_id='p', child_session_id='old-child',
+                            child_subagent_id='old-sa', child_goal=ag._goal('aaaaaaaaaaaa'))
+    time.sleep(0.05)
+    guard.on_subagent_start(parent_session_id='p', child_session_id='new-child',
+                            child_subagent_id='new-sa', child_goal=ag._goal('bbbbbbbbbbbb'))
+    assert 'old-child' not in guard.bindings.sessions and 'new-child' in guard.bindings.sessions
+    assert guard.pre_tool_call(tool_name='terminal', args={}, session_id='old-child') is None
+    assert guard.pre_tool_call(tool_name='terminal', args={}, session_id='new-child')['action'] == 'block'
+
+
+def test_expiry_sweep_does_not_slip_under_heartbeat(tmp_path, monkeypatch):
+    clock = {'now': 0.0}
+    monkeypatch.setattr(ag.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(ag, 'BINDING_TTL_SECONDS', 100)
+    monkeypatch.setattr(ag, 'BINDING_SWEEP_SECONDS', 60)
+    guard, _, _ = make_guard(tmp_path)
+    guard.on_subagent_start(parent_session_id='p', child_session_id='old-child',
+                            child_subagent_id='old-sa', child_goal=ag._goal('aaaaaaaaaaaa'))
+    for index, tick in enumerate((30, 60, 90, 120), start=1):
+        clock['now'] = float(tick)
+        guard.on_subagent_start(parent_session_id='p', child_session_id=f'c{index}',
+                                child_subagent_id=f's{index}', child_goal=ag._goal(f'{index:012x}'))
+    assert 'old-child' not in guard.bindings.sessions and 'old-sa' not in guard.bindings.subagents
+
+
+def test_repeated_calls_do_not_leak_active_pins(tmp_path, monkeypatch):
+    monkeypatch.setattr(ag, 'BINDING_TTL_SECONDS', 3600)
+    monkeypatch.setattr(ag, 'BINDING_MAX_IDS', 64)
+    monkeypatch.setattr(ag, 'BINDING_SWEEP_SECONDS', 0)
+    guard, _, _ = make_guard(tmp_path)
+    for index in range(300):
+        call = ag._AdvisorCall(guard=guard, goal=ag._goal(f'{index:012x}'), parent_session_id='p')
+        token = ag._ACTIVE_CALL.set(call)
+        try:
+            guard.on_subagent_start(parent_session_id='p', child_session_id=f'c{index}',
+                                    child_subagent_id=f's{index}', child_goal=call.goal)
+            guard.on_post_compaction(session_id=f'c{index}-new', old_session_id=f'c{index}')
+        finally:
+            call.closed = True
+            guard._release_call(call)
+            ag._ACTIVE_CALL.reset(token)
+    assert guard.bindings.active_sessions == {} and guard.bindings.active_subagents == {}
+    assert guard.bindings.calls == {}
+    assert len(guard.bindings.sessions) <= 64 and len(guard.bindings.subagents) <= 64
+
+
+def test_legacy_migration_caps_and_keeps_old_add(tmp_path, monkeypatch):
+    monkeypatch.setattr(ag, 'BINDING_MAX_IDS', 10)
+    legacy = ag._Bindings()
+    legacy.sessions = {f'old-{index}' for index in range(11)}
+    legacy.subagents = {f'old-s-{index}' for index in range(11)}
+    ag._normalise_bindings(legacy)
+    assert len(legacy.sessions) == 10 and len(legacy.subagents) == 10
+    legacy.sessions.add('compat')
+    assert 'compat' in legacy.sessions and len(legacy.sessions) <= 10
+
+
+def test_continue_checks_core_attribution_after_binding_expiry(tmp_path, monkeypatch):
+    import tools.delegate_tool_registry as registry
+    guard, _, _ = make_guard(tmp_path)
+    monkeypatch.setattr(registry, 'get_subagent_attribution',
+                        lambda sid: {'goal': ag._goal('0123456789ab')} if sid == 'advisor-old' else None)
+    verdict = guard.pre_tool_call(tool_name='delegate_task',
+                                  args={'action': 'continue', 'subagent_id': 'advisor-old'},
+                                  session_id='parent-1')
+    assert verdict['action'] == 'block'
+    assert guard.pre_tool_call(tool_name='delegate_task',
+                               args={'action': 'continue', 'subagent_id': 'ordinary'},
+                               session_id='parent-1') is None
+
+def test_partial_start_event_still_releases_its_pin(tmp_path):
+    def run(request, owner, kwargs):
+        guard.on_subagent_start(parent_session_id=owner.session_id, child_session_id='session-only',
+                                child_subagent_id=None, child_goal=request['tasks'][0]['goal'])
+        assert 'session-only' in guard.bindings.active_sessions
+        return json.dumps({'results': [{'status': 'completed', 'summary': 'should discard'}]})
+
+    guard, _, _ = make_guard(tmp_path, run=run)
+    reply = json.loads(guard.tool({'question': 'q'}, session_id='parent-1'))
+    assert reply['error'] == 'guard_unbound'
+    assert guard.bindings.active_sessions == {} and guard.bindings.active_subagents == {}
+
+def test_late_start_after_release_registers_no_owner(tmp_path):
+    guard, _, _ = make_guard(tmp_path)
+    call = ag._AdvisorCall(guard=guard, goal=ag._goal('0123456789ab'), parent_session_id='p')
+    token = ag._ACTIVE_CALL.set(call)
+    try:
+        guard._release_call(call)
+        assert call.closed
+        guard.on_subagent_start(parent_session_id='p', child_session_id='late',
+                                child_subagent_id='late-sa', child_goal=call.goal)
+    finally:
+        ag._ACTIVE_CALL.reset(token)
+    assert guard.bindings.calls == {}
+    assert guard.bindings.active_sessions == {} and guard.bindings.active_subagents == {}
+    assert 'late' in guard.bindings.sessions and 'late-sa' in guard.bindings.subagents
+    assert guard.pre_tool_call(tool_name='terminal', args={}, session_id='late')['action'] == 'block'
+
+
+def test_compaction_pins_new_session_before_cap_trim(tmp_path, monkeypatch):
+    monkeypatch.setattr(ag, 'BINDING_MAX_IDS', 1)
+    monkeypatch.setattr(ag, 'BINDING_TTL_SECONDS', 3600)
+    monkeypatch.setattr(ag, 'BINDING_SWEEP_SECONDS', 0)
+    guard, _, _ = make_guard(tmp_path)
+    call = ag._AdvisorCall(guard=guard, goal=ag._goal('0123456789ab'), parent_session_id='p')
+    token = ag._ACTIVE_CALL.set(call)
+    try:
+        guard.on_subagent_start(parent_session_id='p', child_session_id='old',
+                                child_subagent_id='old-sa', child_goal=call.goal)
+        guard.on_post_compaction(session_id='new', old_session_id='old')
+        assert 'new' in guard.bindings.sessions and 'new' in guard.bindings.active_sessions
+    finally:
+        guard._release_call(call)
+        ag._ACTIVE_CALL.reset(token)
+    assert guard.bindings.active_sessions == {} and guard.bindings.calls == {}
+
+
+def test_size_prune_does_not_postpone_other_map_ttl(tmp_path, monkeypatch):
+    clock = {'now': 0.0}
+    monkeypatch.setattr(ag.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(ag, 'BINDING_TTL_SECONDS', 100)
+    monkeypatch.setattr(ag, 'BINDING_SWEEP_SECONDS', 60)
+    monkeypatch.setattr(ag, 'BINDING_MAX_IDS', 1)
+    guard, _, _ = make_guard(tmp_path)
+    guard.on_subagent_start(parent_session_id='p', child_session_id=None,
+                            child_subagent_id='old-sub', child_goal=ag._goal('aaaaaaaaaaaa'))
+    for index, tick in enumerate((30, 60, 90, 120), start=1):
+        clock['now'] = float(tick)
+        # Keep the sessions map over its cap without touching the subagent TTL.
+        guard.on_subagent_start(parent_session_id='p', child_session_id=f's{index}',
+                                child_subagent_id=None, child_goal=ag._goal(f'{index:012x}'))
+    assert 'old-sub' not in guard.bindings.subagents
+
+
+def test_continue_blocks_when_core_attribution_lookup_fails(tmp_path, monkeypatch):
+    import tools.delegate_tool_registry as registry
+    guard, _, _ = make_guard(tmp_path)
+
+    def boom(_sid):
+        raise RuntimeError('registry unavailable')
+
+    monkeypatch.setattr(registry, 'get_subagent_attribution', boom)
+    verdict = guard.pre_tool_call(tool_name='delegate_task',
+                                  args={'action': 'continue', 'subagent_id': 'unknown'},
+                                  session_id='parent-1')
+    assert verdict['action'] == 'block' and 'cannot be continued' in verdict['message']
+
+def test_expired_binding_is_not_live_without_a_new_write(tmp_path, monkeypatch):
+    clock = {'now': 0.0}
+    monkeypatch.setattr(ag.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(ag, 'BINDING_TTL_SECONDS', 100)
+    monkeypatch.setattr(ag, 'BINDING_SWEEP_SECONDS', 60)
+    guard, _, _ = make_guard(tmp_path)
+    guard.on_subagent_start(parent_session_id='p', child_session_id='old',
+                            child_subagent_id='old-sa', child_goal=ag._goal('aaaaaaaaaaaa'))
+    clock['now'] = 10_000.0
+    assert guard.pre_tool_call(tool_name='terminal', args={}, session_id='old') is None
+    assert 'old' not in guard.bindings.sessions
+    assert guard.pre_tool_call(tool_name='delegate_task',
+                               args={'action': 'continue', 'subagent_id': 'old-sa'},
+                               session_id='parent-1') is None
+    assert 'old-sa' not in guard.bindings.subagents
+
+
+def test_expired_old_session_is_not_migrated_on_compaction(tmp_path, monkeypatch):
+    clock = {'now': 0.0}
+    monkeypatch.setattr(ag.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(ag, 'BINDING_TTL_SECONDS', 100)
+    guard, _, _ = make_guard(tmp_path)
+    guard.on_subagent_start(parent_session_id='p', child_session_id='old',
+                            child_subagent_id='old-sa', child_goal=ag._goal('aaaaaaaaaaaa'))
+    clock['now'] = 10_000.0
+    guard.on_post_compaction(session_id='new', old_session_id='old')
+    assert 'new' not in guard.bindings.sessions and 'old' not in guard.bindings.sessions
+
+
+def test_active_pin_keeps_an_expired_binding_live(tmp_path, monkeypatch):
+    clock = {'now': 0.0}
+    monkeypatch.setattr(ag.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(ag, 'BINDING_TTL_SECONDS', 100)
+    guard, _, _ = make_guard(tmp_path)
+    call = ag._AdvisorCall(guard=guard, goal=ag._goal('0123456789ab'), parent_session_id='p')
+    token = ag._ACTIVE_CALL.set(call)
+    try:
+        guard.on_subagent_start(parent_session_id='p', child_session_id='old',
+                                child_subagent_id='old-sa', child_goal=call.goal)
+        clock['now'] = 10_000.0
+        assert guard.pre_tool_call(tool_name='terminal', args={}, session_id='old')['action'] == 'block'
+        assert 'old' in guard.bindings.sessions
+    finally:
+        guard._release_call(call)
+        ag._ACTIVE_CALL.reset(token)
+
+def test_compaction_near_expiry_inherits_the_old_deadline(tmp_path, monkeypatch):
+    clock = {'now': 0.0}
+    monkeypatch.setattr(ag.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(ag, 'BINDING_TTL_SECONDS', 86_400)
+    guard, _, _ = make_guard(tmp_path)
+    guard.on_subagent_start(parent_session_id='p', child_session_id='old',
+                            child_subagent_id='old-sa', child_goal=ag._goal('aaaaaaaaaaaa'))
+    clock['now'] = 86_399.0
+    guard.on_post_compaction(session_id='new', old_session_id='old')
+    assert guard.bindings.sessions['new'] == 86_400.0
+    clock['now'] = 86_400.0
+    assert guard.pre_tool_call(tool_name='terminal', args={}, session_id='new') is None
+    assert 'new' not in guard.bindings.sessions
+    # A target id with an already later deadline keeps that deadline.
+    guard.on_subagent_start(parent_session_id='p', child_session_id='old2',
+                            child_subagent_id='old2-sa', child_goal=ag._goal('bbbbbbbbbbbb'))
+    guard.bindings.sessions['later'] = 200_000.0
+    clock['now'] = 86_401.0
+    guard.on_post_compaction(session_id='later', old_session_id='old2')
+    assert guard.bindings.sessions['later'] == 200_000.0
