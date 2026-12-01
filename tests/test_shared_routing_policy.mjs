@@ -52,6 +52,19 @@ test('discovery and settings copy expose the direct-Main default without changin
   assert.match(readme, /독립적인 실작업 두 개 이상/)
 })
 
+test('always-on prompt section keeps the direct-Main and required-review rules', () => {
+  const promptPolicy = read('model_router/prompt_policy.py')
+  assert.match(promptPolicy, /Main implements small, bounded changes directly/)
+  assert.match(promptPolicy, /at least two substantive, independent workstreams/)
+  assert.match(promptPolicy, /semantic-final/)
+  assert.match(promptPolicy, /independent-review/)
+  assert.match(promptPolicy, /ask_advisor/)
+  assert.match(promptPolicy, /authentication, payments, privacy, migration, data loss, concurrency, critical contracts/)
+  assert.match(promptPolicy, /delegation is justified only to explore alternatives in parallel/)
+  assert.match(promptPolicy, /different design-slot model can be a benefit for complex planning/)
+  assert.match(promptPolicy, /model-router:adaptive-coding-orchestration/)
+})
+
 test('canonical and compatibility skill keep the name and share complex non-coding scope', () => {
   assert.match(canonical, /^name: adaptive-coding-orchestration$/m)
   assert.match(compatibility, /^name: adaptive-coding-orchestration$/m)

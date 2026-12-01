@@ -1,5 +1,9 @@
 # Wiki Log
 
+## 2026-12-01 | always-on routing policy (v0.19.0)
+
+The plugin registers a bounded `model-router.routing-policy` system prompt section for every profile; its content re-checks the current routing setting for each new session, so a routing toggle needs no plugin reload and a disabled profile renders no section. The section carries the direct-Main threshold, delegation criteria and required-review rule; delegated children skip it and the full policy remains the bundled skill. Cores without the section API keep the skill-only behavior. No settings, schema or storage change.
+
 ## 2026-11-29 | public-package hygiene (v0.18.2)
 
 Removed internal development plans, a local profile audit snapshot, internal handoff notes and environment-specific test paths from the public package at this commit. Earlier public commits remain in history unchanged. No runtime, settings, timeout or storage behavior changed.

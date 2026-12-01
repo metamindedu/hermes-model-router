@@ -2134,6 +2134,22 @@ class Service:
             raise RevisionConflict("routing settings changed during native dispatch")
         return config
 
+    def _routing_enabled(self, profile: str, routing: dict[str, Any]) -> bool:
+        return bool(routing["enabled"]) and not ROUTING_SKILL_IDS.intersection(self._read_disabled(profile))
+
+    def routing_enabled(self, profile: str) -> bool:
+        """Read only the effective routing switch for registration and prompt sections.
+
+        Unlike routing_config(), this never resolves native models, slots or
+        timeouts, so a prompt render cannot trigger an effective-config read or
+        a config backup write.
+        """
+        profile = self._require_profile(profile)
+        stored = self._load_store()
+        entry = stored["profiles"].get(profile) if stored else None
+        routing = entry["routing"] if entry is not None else self._initial_routing(profile)
+        return self._routing_enabled(profile, routing)
+
     def routing_config(self, profile: str) -> dict[str, Any]:
         profile = self._require_profile(profile)
         stored = self._load_store()
@@ -2147,7 +2163,7 @@ class Service:
         native, model_roles = self._native_models(profile)
         # Every role is present; an unverified one is None so whatever follows it is None too.
         models = {role: copy.deepcopy(native.get(role)) for role in MODEL_ROLES}
-        enabled = routing["enabled"] and not ROUTING_SKILL_IDS.intersection(self._read_disabled(profile))
+        enabled = self._routing_enabled(profile, routing)
         limits = timeouts.read_timeouts(self._profile_home(profile))
         known = slot_model.slot_ids(custom)
         return {

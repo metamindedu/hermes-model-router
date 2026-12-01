@@ -19,7 +19,9 @@ def register(ctx):
 
     def enabled():
         try:
-            return bool(scoped(lambda service: service.routing_config(service.active_profile())["enabled"]))
+            # Read only the switch: this runs from prompt-section rendering, so
+            # it must never resolve native models or write config backups.
+            return bool(scoped(lambda service: service.routing_enabled(service.active_profile())))
         except (OSError, ValueError, RuntimeError, KeyError):
             return False
 
@@ -142,6 +144,12 @@ def register(ctx):
             Path(__file__).parent / "skills/adaptive-coding-orchestration/SKILL.md",
             "Profile-enabled coding and complex non-coding orchestration: Main handles small bounded changes directly; delegate implementation only for worthwhile parallel work; keep required reviews.",
         )
+    # The skill alone is only an index entry until the model chooses to load
+    # it. The section is registered even while routing is off, and its content
+    # re-checks the current setting at render time, so toggling routing between
+    # sessions never leaves a stale policy.
+    from .model_router.prompt_policy import register_routing_policy_section
+    register_routing_policy_section(ctx, enabled)
 
     def handler(args, **kwargs):
         try:

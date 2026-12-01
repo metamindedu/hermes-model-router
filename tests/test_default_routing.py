@@ -32,6 +32,22 @@ def test_fresh_installed_profile_defaults_on_without_writing_settings(tmp_path):
     assert not (root / 'plugin-data').exists()
 
 
+def test_routing_enabled_read_creates_no_config_backup(tmp_path):
+    root = make_home(tmp_path)
+    install_marker(root)
+    service = Service(root)
+    assert service.routing_enabled('default') is True
+    assert not (root / 'backups').exists()
+
+    service = Service(root, writer(root))
+    service.initialize([])  # Explicit saved OFF choice.
+    backups = root / 'backups'
+    before = {path for path in backups.rglob('*')} if backups.exists() else set()
+    assert service.routing_enabled('default') is False
+    after = {path for path in backups.rglob('*')} if backups.exists() else set()
+    assert after == before
+
+
 def test_uninstalled_profiles_do_not_gain_routing_from_another_profile(tmp_path):
     root = make_home(tmp_path)
     install_marker(root)

@@ -63,10 +63,16 @@ def plugin(monkeypatch):
     package = ModuleType("test_model_router_plugin.model_router")
     package.__path__ = []
     monkeypatch.setitem(sys.modules, package.__name__, package)
+    # The always-on prompt section is exercised through its real module.
+    load(package.__name__ + ".prompt_policy", ROOT / "model_router/prompt_policy.py")
     state = {"enabled": True, "started": 0, "bound": []}
     class Service:
         def active_profile(self): return "claire"
         def routing_config(self, profile): return {"enabled": state["enabled"], "revision": 1}
+        def routing_enabled(self, profile):
+            if state.get('enabled_error'):
+                raise TypeError('enabled read failed')
+            return state["enabled"]
         def fallback_preview(self, body):
             state['fallback_body'] = body
             return {'plan_id': 'f' * 32, 'changes': [], 'warnings': []}
@@ -108,7 +114,7 @@ def plugin(monkeypatch):
         monkeypatch.setitem(sys.modules, child.__name__, child)
 
     tools, skills = [], []
-    ctx = SimpleNamespace(register_cli_command=lambda *args: state.update(cli=args), register_tool=lambda **kwargs: tools.append(kwargs), register_skill=lambda *args: skills.append(args), register_hook=lambda event, callback: state.setdefault('hooks', {}).update({event: callback}))
+    ctx = SimpleNamespace(register_cli_command=lambda *args: state.update(cli=args), register_tool=lambda **kwargs: tools.append(kwargs), register_skill=lambda *args: skills.append(args), register_system_prompt_section=lambda *args, **kwargs: state.setdefault('sections', []).append((args, kwargs)), register_hook=lambda event, callback: state.setdefault('hooks', {}).update({event: callback}))
     return mod, ctx, state, tools, skills
 
 
@@ -207,3 +213,78 @@ def test_fast_registration_is_independent_of_routing_opt_in(plugin):
     mod.register(ctx)
     assert state['fast_homes'] == [str(Path('C:/fake/profiles/claire'))]
     assert len(tools) == 1 and tools[0]["check_fn"]()
+
+
+def test_enabled_profile_registers_always_on_routing_policy_section(plugin):
+    mod, ctx, state, _, _ = plugin
+    mod.register(ctx)
+    [((section_id, content), kwargs)] = state['sections']
+    assert section_id == 'model-router.routing-policy'
+    assert kwargs == {'position': 'after_memory', 'max_chars': 4000}
+    text = content({'platform': 'desktop'})
+    assert len(text) <= 4000
+    assert 'model-router:adaptive-coding-orchestration' in text
+    assert 'Main implements small, bounded changes directly' in text
+    assert 'at least two substantive, independent workstreams' in text
+    assert 'authentication' in text and 'critical contracts' in text
+    assert 'semantic-final' in text and 'independent-review' in text
+    assert 'preliminary-review' in text and 'ask_advisor' in text
+    assert content({'platform': 'subagent'}) == ''
+
+
+def test_section_follows_routing_toggle_without_reregistration(plugin):
+    mod, ctx, state, _, _ = plugin
+    mod.register(ctx)
+    [((_, content), _)] = state['sections']
+    assert content({'platform': 'desktop'}) != ''
+    state['enabled'] = False
+    assert content({'platform': 'desktop'}) == ''
+    state['enabled'] = True
+    assert content({'platform': 'desktop'}) != ''
+
+
+def test_disabled_profile_registers_an_inactive_section(plugin):
+    mod, ctx, state, _, _ = plugin
+    state['enabled'] = False
+    mod.register(ctx)
+    [((section_id, content), _)] = state['sections']
+    assert section_id == 'model-router.routing-policy'
+    assert content({'platform': 'desktop'}) == ''
+
+
+def test_section_api_absence_never_blocks_registration(plugin):
+    mod, ctx, state, tools, skills = plugin
+    del ctx.register_system_prompt_section
+    mod.register(ctx)
+    assert skills and tools[0]['name'] == 'coding_route'
+    assert state.get('sections', []) == []
+
+
+def test_section_id_collision_does_not_block_registration(plugin):
+    mod, ctx, state, tools, skills = plugin
+
+    def collide(*args, **kwargs):
+        raise ValueError("system prompt section 'model-router.routing-policy' is already registered")
+
+    ctx.register_system_prompt_section = collide
+    mod.register(ctx)
+    assert skills and tools[0]['name'] == 'coding_route'
+
+
+def test_section_manager_failure_does_not_block_registration(plugin):
+    mod, ctx, state, tools, skills = plugin
+
+    def broken(*args, **kwargs):
+        raise AttributeError("'NoneType' object has no attribute '_system_prompt_sections'")
+
+    ctx.register_system_prompt_section = broken
+    mod.register(ctx)
+    assert skills and tools[0]['name'] == 'coding_route'
+
+
+def test_section_predicate_failure_hides_policy(plugin):
+    mod, ctx, state, _, _ = plugin
+    mod.register(ctx)
+    [((_, content), _)] = state['sections']
+    state['enabled_error'] = True
+    assert content({'platform': 'desktop'}) == ''

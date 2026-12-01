@@ -2,7 +2,7 @@
 
 Model Router assigns a profile's native `delegate_task` work by task slot and exposes model settings in Hermes Desktop. A separate, opt-in `profile_task` tool attaches to Gateway-owned target sessions. This is an independent NewMetaW plugin, not a Hermes core fork or a NousResearch bundled plugin.
 
-[한국어 안내](#한국어-안내) · [Installation](INSTALL.md) · [Security and disclosures](SECURITY.md) · [Release notes](docs/releases/v0.18.2.md) · [MIT license](LICENSE)
+[한국어 안내](#한국어-안내) · [Installation](INSTALL.md) · [Security and disclosures](SECURITY.md) · [Release notes](docs/releases/v0.19.0.md) · [MIT license](LICENSE)
 
 ## Task slots and runtime limits
 
@@ -45,6 +45,8 @@ For example, in automatic mode:
 A model task cannot also name a profile. A profile task cannot also name a purpose. Invalid selectors are refused without retrying on the other branch. The allowlist starts empty. Granting a target permits the use of its model, credentials, reasoning, skills, SOUL and terminal policy. The child retains its parent's toolset ceiling and transcript ownership; it does not join an existing target conversation. Installation or a change to a slot never grants this access. The session's actual tool schema, not a saved setting alone, determines which selectors are available.
 
 Main handles small, bounded edits and their checks directly. When a slot uses Main's model, delegate for context size, long runtime or independent parallel work, not merely because a slot exists. The bundled `model-router:adaptive-coding-orchestration` policy (2.0.0) names required purposes: `plan`, `semantic-final` and `independent-review`. A preliminary review never satisfies these requirements. Final and independent reviews use a fresh child even when the model is the same. See [the direct-Main policy](docs/wiki/direct-main-default.md).
+
+New sessions on a routing-enabled profile also receive a bounded system prompt section (`model-router.routing-policy`, `after_memory`, at most 4,000 characters) carrying the direct-Main threshold, the delegation criteria and the required-review rule, so the policy is present before the model chooses whether to load the skill. The section re-checks the profile's current routing setting for each new session, so toggling routing does not require a plugin reload; it is subject to Hermes's 8,000-character aggregate plugin-section budget, so another plugin's earlier sections can displace it. Delegated children are skipped by policy, not because they lack delegation capability. The full policy stays in the bundled skill. Cores without the section API keep the skill-only behavior.
 
 ### Ask the advisor
 
