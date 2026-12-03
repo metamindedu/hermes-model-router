@@ -3371,30 +3371,55 @@ function NativeDelegationCard({ dto, draft, targets, disabled, onChange, catalog
   const selected = Array.isArray(targets) ? targets : []
   const spareReady = nativeSlotDraftReady(draft, dto)
   const customSpareReady = nativeCustomSlotDraftReady(draft, dto) && slots.customSpareReady === true
-  const updateSparePolicy = (slot, updater, removedRoute = null) => onChange(current => {
-    if (String(slot).startsWith('custom:')) {
-      const key = nativeCustomSlotPolicyKey(current.backend)
-      const map = current[key] && typeof current[key] === 'object' ? { ...current[key] } : {}
-      const next = updater(map[slot] || { mode: 'off', chain: [] })
+  const updateSparePolicy = (slot, updater, action = null) => onChange(current => {
+    const custom = String(slot).startsWith('custom:')
+    const key = custom ? nativeCustomSlotPolicyKey(current.backend) : nativeSlotPolicyKey(current.backend)
+    const token = `${current.backend}/${slot}`
+    const map = { ...current[key] }
+    const entry = map[slot] || { mode: 'off', chain: [] }
+    const rows = Array.isArray(entry.chain) ? entry.chain : []
+    // An original row keeps its ordinal through text edits and moves. Added rows have
+    // no original identity, even after their text is edited to look like a stored row.
+    let origins = [...(current.spareRowOrigins?.[token] || rows.map((_, index) => index))]
+    if (origins.length !== rows.length) return current
+    let removedOriginal = null
+    if (action?.kind === 'remove') {
+      if (!Number.isInteger(action.index) || action.index < 0 || action.index >= origins.length) return current
+      removedOriginal = origins[action.index]
+      origins.splice(action.index, 1)
+    } else if (action?.kind === 'move') {
+      const target = action.index + action.delta
+      if (!Number.isInteger(action.index) || !Number.isInteger(target) || action.index < 0 || action.index >= origins.length || target < 0 || target >= origins.length) return current
+      const [origin] = origins.splice(action.index, 1)
+      origins.splice(target, 0, origin)
+    } else if (action === 'add') origins.push(null)
+    const next = updater(entry)
+    const chain = Array.isArray(next.chain) ? next.chain : []
+    if (action === 'replace') origins = chain.map(() => null)
+    if (origins.length !== chain.length) return current
+    const frozen = custom ? customSlotEntry(slots.frozenNative?.[key], slot) : slots.frozenNative?.[key]?.[slot]
+    const reverted = sameValue(next, frozen)
+    if (reverted) origins = chain.map((_, index) => index)
+    const rowOrigins = { ...current.spareRowOrigins, [token]: origins }
+    const previous = custom ? current.customEdits?.[token]?.removals : current.spareRemovals?.[token]
+    const removals = action === 'replace' || previous === 'replace' ? 'replace'
+      : [...(previous || []), ...(removedOriginal !== null ? [removedOriginal] : [])]
+    if (custom) {
       if (next.mode === 'off') delete map[slot]
       else map[slot] = next
-      const token = `${current.backend}/${slot}`
       const edits = { ...current.customEdits }
       const prior = edits[token]
       const value = customSlotEntry(map, slot)
       if (sameValue(value, customSlotEntry(slots.frozenNative?.[key], slot))) delete edits[token]
-      else edits[token] = { ...prior, id: slot, backend: current.backend, value,
-        removals: removedRoute === 'replace' || prior?.removals === 'replace' ? 'replace' : [...(prior?.removals || []), ...(removedRoute ? [deepClone(removedRoute)] : [])],
+      else edits[token] = { ...prior, id: slot, backend: current.backend, value, removals,
         authority: prior?.authority || deepClone(slots.editAuthority),
         definition: prior?.definition || slots.definitions.find(item => item.id === slot) || null }
-      return { ...current, [key]: map, customEdits: edits }
+      return { ...current, spareRowOrigins: rowOrigins, [key]: map, customEdits: edits }
     }
-    const key = nativeSlotPolicyKey(current.backend)
-    const token = `${current.backend}/${slot}`
-    const removals = { ...current.spareRemovals }
-    if (removedRoute === 'replace' || removals[token] === 'replace') removals[token] = 'replace'
-        else if (removedRoute) removals[token] = [...(removals[token] || []), deepClone(removedRoute)]
-    return { ...current, spareRemovals: removals, [key]: { ...current[key], [slot]: updater(current[key][slot]) } }
+    const removed = { ...current.spareRemovals }
+    if (reverted) delete removed[token]
+    else removed[token] = removals
+    return { ...current, spareRowOrigins: rowOrigins, spareRemovals: removed, [key]: { ...map, [slot]: next } }
   })
   // A stored method the page no longer offers is shown as the current value only: its item is
   // disabled and a pick of it is ignored. Going back to it is the explicit revert button below.
@@ -3452,13 +3477,13 @@ function NativeDelegationCard({ dto, draft, targets, disabled, onChange, catalog
       onEntry: (index, field, value) => updateSparePolicy(slot.id, current => ({ ...current,
         chain: (Array.isArray(current.chain) ? current.chain : []).map((item, at) => at === index ? { ...item, [field]: value } : item) })),
       onMove: (index, delta) => updateSparePolicy(slot.id, current => ({ ...current,
-        chain: moveChainEntry(Array.isArray(current.chain) ? current.chain : [], index, delta) })),
+        chain: moveChainEntry(Array.isArray(current.chain) ? current.chain : [], index, delta) }), { kind: 'move', index, delta }),
       onRemove: index => updateSparePolicy(slot.id, current => {
         const chain = (Array.isArray(current.chain) ? current.chain : []).filter((_, at) => at !== index)
         return { ...current, mode: chain.length ? 'custom' : 'off', chain }
-      }, activeSpare.chain?.[index]),
+      }, { kind: 'remove', index }),
       onAdd: () => updateSparePolicy(slot.id, current => ({ ...current,
-        chain: [...(Array.isArray(current.chain) ? current.chain : []), { provider: '', model: '' }] })) })
+        chain: [...(Array.isArray(current.chain) ? current.chain : []), { provider: '', model: '' }] }), 'add') })
       : jsx('p', { style: styles.hint, children: slot.custom
         ? (dto?.custom_slot_policy_supported === true
           ? '사용자지정 슬롯 예비 모델을 편집하려면 적용 대상을 선택하고 플러그인 버전을 확인하세요.'
@@ -4825,9 +4850,11 @@ function RouterPage({ ctx: pluginContext }) {
   }
 
   // `skipped` names a second step of a save chain that was not started because of this receipt.
+  const partialConfirmation = receipt => Array.isArray(receipt?.applied) && receipt.applied.length
+    ? '일부만 저장했습니다.' : '이 단계에서 저장이 확인된 항목은 없습니다.'
   const recordApplyReceipt = (snapshot, receipt, skipped = '') => {
     if (isPartialReceipt(receipt)) {
-      setApplyOutcome({ kind: 'partial', result: receipt, ...(skipped ? { message: `다시 적용하지 마세요. 상태를 새로고침해 실제 반영 여부를 확인하세요. ${skipped}` } : {}) })
+      setApplyOutcome({ kind: 'partial', result: receipt, message: `${partialConfirmation(receipt)} 세부 결과에서 확인된 항목과 남은 항목을 확인하세요. 다시 적용하지 마세요. 상태를 새로고침해 실제 반영 여부를 확인하세요. ${skipped}` })
     } else if (receipt?.status === 'applied' || receipt?.status === 'no_change') {
       setApplyOutcome({ kind: 'success', result: receipt })
     } else {
@@ -5087,7 +5114,7 @@ function RouterPage({ ctx: pluginContext }) {
         const reason = `(사유: ${failure.error?.message || '알 수 없는 오류'})`
         setApplyOutcome({ kind: 'partial', result: Object.fromEntries([...done.map(item => [item.label, item.receipt]), ...(failure.receipt ? [[failure.step.label, failure.receipt]] : [])]),
           message: failure.receipt
-            ? `${saved} ‘${failure.step.label}’: 일부만 저장했습니다. 세부 결과에서 반영된 프로필·설정과 남은 항목을 확인하세요.${notStarted} 자동으로 다시 적용하지 않습니다. 상태를 새로고침해 실제 반영 여부를 확인하세요.`
+            ? `${saved} ‘${failure.step.label}’: ${partialConfirmation(failure.receipt)} 세부 결과에서 확인된 프로필·설정과 미확인·남은 항목을 확인하세요.${notStarted} 자동으로 다시 적용하지 않습니다. 상태를 새로고침해 실제 반영 여부를 확인하세요.`
             : conflict
             ? `${saved} ${externalChangeStepMessage(conflict, failure.step.label)}${notStarted}`
             : failure.started

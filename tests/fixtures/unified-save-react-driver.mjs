@@ -111,26 +111,41 @@ try {
     await input('custom-slot-2-label', 'NOTES')
     await input('custom-slot-2-description', 'Draft description')
   }
-  if (scenario.startsWith('mixed-')) await input(`slot-${slot}-spare-model-1`, 'temporary-b')
-  await click(`slot-${slot}-spare-remove-1`)
-  if (scenario.startsWith('mixed-')) await input(`slot-${slot}-spare-model-1`, 'd')
-  if (scenario.startsWith('blank-')) {
-    await click(`slot-${slot}-fallback-add`)
-    await click(`slot-${slot}-spare-remove-2`)
+  if (/^(plain|cancel|typed-cancel)-/.test(scenario)) {
+    // Edit an original row in place. The cancelled fourth row is a row the profile never stored.
+    await input(`slot-${slot}-spare-model-0`, 'z')
+    if (!scenario.startsWith('plain-')) {
+      await click(`slot-${slot}-fallback-add`)
+      if (scenario.startsWith('typed-cancel-')) await input(`slot-${slot}-spare-model-3`, 'never-saved')
+      await click(`slot-${slot}-spare-remove-3`)
+    }
+  } else {
+    if (scenario.startsWith('mixed-')) await input(`slot-${slot}-spare-model-1`, 'temporary-b')
+    await click(`slot-${slot}-spare-remove-1`)
+    if (scenario.startsWith('mixed-')) await input(`slot-${slot}-spare-model-1`, 'd')
+    if (scenario.startsWith('blank-') || scenario.startsWith('mixed-cancel-')) {
+      await click(`slot-${slot}-fallback-add`)
+      await click(`slot-${slot}-spare-remove-2`)
+    }
   }
   if (!definition) {
     await click('model-target-p1')
     await click('model-target-default')
   }
-  if (scenario === 'partial-custom') await click('model-target-p2')
-  if (definition || ['after-model-custom', 'partial-custom', 'foreign-custom'].includes(scenario)) {
+  const modelThenTwoCustomTargets = ['partial-custom', 'locked-custom', 'ambiguous-custom'].includes(scenario)
+  if (modelThenTwoCustomTargets) await click('model-target-p2')
+  if (definition || modelThenTwoCustomTargets || ['after-model-custom', 'foreign-custom'].includes(scenario)) {
     await input('model-main-model', 'next-main')
   }
   const disabled = byId('model-section-save').disabled
   if (!disabled) await click('model-section-save')
-  const details = document.querySelector('[aria-live="polite"] details')
+  // The page's save outcome: what it tells the operator, next to the receipts it shows on request.
+  const live = document.querySelector('[role="status"][aria-live="polite"]')
+  const details = live?.querySelector(':scope > details')
   if (details) await React.act(async () => details.querySelector('summary').click())
   rpc('end', { disabled, alerts: [...document.querySelectorAll('[role=alert]')].map(el => el.textContent),
+    live: live ? { heading: live.querySelector(':scope > strong')?.textContent ?? null,
+      message: live.querySelector(':scope > p')?.textContent ?? null } : null,
     details: details?.open ? JSON.parse(details.querySelector('pre').textContent) : null,
     fences: fences(), foreign, notes: ['id', 'label', 'description'].map(key => byId(`custom-slot-2-${key}`)?.value) })
 } finally {

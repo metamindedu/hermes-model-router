@@ -3,6 +3,7 @@
 Run with Node and a Hermes checkout with Desktop's React/ReactDOM/jsdom dependencies
 (HERMES_DESKTOP_SOURCE_ROOT or HERMES_AGENT_ROOT). No network, gateway, or real profiles.
 """
+import errno
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,11 @@ from tests.test_custom_slot_spares import ON, QA, custom_block, spares  # noqa: 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'tests/fixtures/unified-save-react-driver.mjs'
 BUILTIN = 'code-complex'
+# What the page may say about a step whose receipt confirms no write. The receipt lists the
+# writes the service confirmed, so an empty list is neither "some were saved" nor "none was written".
+NONE_CONFIRMED = '이 단계에서 저장이 확인된 항목은 없습니다'
+CLAIMS_SOME_SAVED = '일부만 저장했습니다'
+CLAIMS_NOTHING_WRITTEN = ('저장하지 않았습니다', '저장되지 않았습니다')
 
 
 @pytest.fixture(scope='module')
@@ -55,6 +61,7 @@ class SaveSession:
         self.plans = {}
         self.attempts = []  # Count dispatches even if a service call raises or returns partial.
         self.receipts = []
+        self.faults = []  # Config writes the injected writer refused, in order.
         self.result = None
         self.service.initialize(['default', 'p1', 'p2'])
         self.refs = self.service._custom_slot_snapshot()[2]
@@ -80,11 +87,26 @@ class SaveSession:
     def policy(self, profile):
         return get_path(self.config(profile), ns.KEY_POLICY)
 
-    def persisted_chain(self, profile):
+    def persisted_chain(self, profile, slot=None):
         policy = self.policy(profile)
-        row = (policy['fallbacks'][BUILTIN] if self.scenario.endswith('-builtin')
-               else policy['custom_fallbacks'][QA['id']])
+        builtin = self.scenario.endswith('-builtin') if slot is None else slot == 'builtin'
+        row = policy['fallbacks'][BUILTIN] if builtin else policy['custom_fallbacks'][QA['id']]
         return row['chain']
+
+    def stored_policy(self, profile):
+        return get_path(yaml.safe_load(self.before[profile]), ns.KEY_POLICY)
+
+    def refuse_first_write(self, *, after_writing):
+        """The first config write of the step fails with the OS error of a locked file. The real
+        service turns that into its own receipt; no receipt is made up here."""
+        def writer(profile, key, value):
+            if self.faults:
+                return self.writer(profile, key, value)
+            self.faults.append((profile, key))
+            if after_writing:
+                self.writer(profile, key, value)  # On disk, but never reported back as written.
+            raise PermissionError(errno.EACCES, 'fixture: config.yaml is locked')
+        self.service.writer = writer
 
     def change_origin(self):
         assert not self.changed_origin
@@ -119,6 +141,8 @@ class SaveSession:
                     if profile == 'p1' and key == ns.KEY_POLICY and not self.changed_origin:
                         self.change_origin()
                 self.service.writer = change_after_p1
+            if self.scenario in ('locked-custom', 'ambiguous-custom') and kind == 'delegation-preview':
+                self.refuse_first_write(after_writing=self.scenario == 'ambiguous-custom')
             receipt = self.service.apply(plan_id)
             self.receipts.append(receipt)
             return receipt
@@ -175,11 +199,32 @@ def run_save(desktop_runtime, spares, tmp_path):
 
 
 @pytest.mark.parametrize('slot', ['builtin', 'custom'])
-def test_mixed_delete_and_edit_names_receiver_and_writes_nothing(run_save, slot):
-    save = run_save('mixed-' + slot)
+@pytest.mark.parametrize('gesture', ['mixed', 'mixed-cancel'])
+def test_mixed_delete_and_edit_names_receiver_and_writes_nothing(run_save, gesture, slot):
+    # 'mixed-cancel' then adds a blank row and removes it: the original row stays deleted.
+    save = run_save(f'{gesture}-{slot}')
     assert save.attempts == []
     assert save.config_bytes('p1') == save.before['p1']
     assert any('p1' in alert for alert in save.result['alerts']), save.result
+
+
+@pytest.mark.parametrize('slot', ['builtin', 'custom'])
+@pytest.mark.parametrize('gesture', ['plain', 'cancel', 'typed-cancel'])
+def test_cancelled_new_row_saves_the_same_as_the_edit_alone(run_save, gesture, slot):
+    """Source [a,b,c], receiver [x,b,c], first row edited to z. 'plain' saves that edit; the other
+    two also add a fourth row ('typed-cancel' types in it) and remove it before saving. No stored
+    row was deleted, so all three reach the same receipt and the same receiver file."""
+    save = run_save(f'{gesture}-{slot}')
+    assert save.result['disabled'] is False, save.result['alerts']
+    assert save.attempts == ['delegation-preview']
+    [receipt] = save.receipts
+    assert (receipt['status'], receipt['applied'], receipt['remaining']) == (
+        'applied', [{'profile': 'p1', 'key': ns.KEY_POLICY}], [])
+    assert save.persisted_chain('p1') == chain('z', 'b', 'c')['chain']
+    # The slot kind that was not edited keeps the receiver's own chain.
+    assert save.persisted_chain('p1', 'custom' if slot == 'builtin' else 'builtin') == chain('x', 'b', 'c')['chain']
+    for untouched in ('default', 'p2'):
+        assert save.config_bytes(untouched) == save.before[untouched]
 
 
 @pytest.mark.parametrize('slot', ['builtin', 'custom'])
@@ -196,7 +241,7 @@ def test_unstarted_custom_step_releases_only_its_own_pending_fence(run_save, sce
     assert save.attempts == ['preview']
     assert [r['status'] for r in save.receipts] == ['applied']
     assert save.config('p1')['model']['default'] == 'next-main'
-    assert save.policy('p1') == get_path(yaml.safe_load(save.before['p1']), ns.KEY_POLICY)
+    assert save.policy('p1') == save.stored_policy('p1')
     if scenario == 'after-model-custom':
         assert save.changed_origin
         assert not any(f['state'] == 'pending' for f in save.result['fences'].values())
@@ -212,13 +257,45 @@ def test_partial_custom_receipt_survives_in_react_details_without_retry(run_save
     assert save.attempts == ['preview', 'delegation-preview']
     assert [r['status'] for r in save.receipts] == ['applied', 'partial']
     assert save.persisted_chain('p1') == chain('x', 'c')['chain']
-    assert save.policy('p2') == get_path(yaml.safe_load(save.before['p2']), ns.KEY_POLICY)
+    assert save.policy('p2') == save.stored_policy('p2')
     models, partial = save.receipts
     assert partial['applied'] == [{'profile': 'p1', 'key': ns.KEY_POLICY}]
     assert partial['remaining'] == [{'profile': 'p2', 'key': ns.KEY_POLICY}]
     # Compare with the *actual* two service receipts, not independently synthesized DTOs.
     details = save.result['details']
     assert details and models in details.values() and partial in details.values(), details
+    # This step has a confirmed write, so the page must not report it as having none.
+    assert NONE_CONFIRMED not in save.result['live']['message'], save.result['live']
+
+
+@pytest.mark.parametrize('scenario', ['locked-custom', 'ambiguous-custom'])
+def test_custom_step_with_no_confirmed_write_is_reported_as_unconfirmed(run_save, scenario):
+    """Models save, then the first config write of the custom spare step fails. The service's
+    receipt confirms no write and leaves both targets remaining, whether the failed write left the
+    file alone ('locked') or reached it ('ambiguous'). The page gets the same receipt either way,
+    so it may only say that nothing is confirmed: not that some was saved, not that none was."""
+    save = run_save(scenario)
+    assert save.faults == [('p1', ns.KEY_POLICY)], 'The injected write failure did not fire exactly once'
+    assert save.attempts == ['preview', 'delegation-preview']  # No second apply of either step.
+    models, partial = save.receipts
+    assert (models['status'], partial['status']) == ('applied', 'partial')
+    assert partial['applied'] == []
+    assert partial['remaining'] == [{'profile': name, 'key': ns.KEY_POLICY} for name in ('p1', 'p2')]
+    for name in ('p1', 'p2'):
+        assert save.config(name)['model']['default'] == 'next-main'
+    if scenario == 'locked-custom':
+        assert save.policy('p1') == save.stored_policy('p1')
+    else:
+        # Empty `applied` is not proof of an untouched file.
+        assert save.persisted_chain('p1') == chain('x', 'c')['chain']
+    assert save.policy('p2') == save.stored_policy('p2')
+    details = save.result['details']
+    assert details and models in details.values() and partial in details.values(), details
+    live = save.result['live']
+    assert live and NONE_CONFIRMED in live['message'], live
+    assert CLAIMS_SOME_SAVED not in live['message'], live
+    assert not [phrase for phrase in CLAIMS_NOTHING_WRITTEN if phrase in live['message']], live
+    assert '적용 요청이 완료되었습니다' not in live['heading'], live
 
 
 @pytest.mark.parametrize('slot', ['builtin', 'custom'])

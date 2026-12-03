@@ -1236,3 +1236,84 @@ test('an identified follow-up partial receipt remains visible with applied and r
   oldClick(); await h.flush()
   assert.equal(h.calls.filter(call => call.operation === 'apply').length, 2, 'partial results must never be replayed')
 })
+
+for (const custom of [false, true]) test(`new-row cancellation is neutral after ordinary edits (${custom ? 'custom' : 'builtin'})`, async () => {
+  const bodies = []
+  for (const cancellation of ['none', 'blank', 'edited-and-moved']) {
+    const h = harness(deletionStatus(3, true, custom)), id = custom ? 'custom:qa' : 'code-complex'
+    h.input(`slot-${id}-spare-model-0`, 'z')
+    if (cancellation !== 'none') {
+      h.click(`slot-${id}-fallback-add`)
+      let index = 3
+      if (cancellation === 'edited-and-moved') {
+        h.input(`slot-${id}-spare-provider-3`, 'new-provider'); h.input(`slot-${id}-spare-model-3`, 'new-value')
+        h.click(`slot-${id}-spare-up-3`); h.click(`slot-${id}-spare-up-2`); index = 1
+      }
+      h.click(`slot-${id}-spare-remove-${index}`)
+    }
+    h.click('model-target-all')
+    assert.equal(h.byId('model-section-save').props.disabled, false, cancellation)
+    h.click('model-section-save'); await h.flush()
+    assert.equal(h.applied.length, 1)
+    bodies.push(h.applied[0].body)
+    for (const update of h.applied[0].body.updates) {
+      const patch = custom ? update.custom_slot_policy_patch : update.slot_policy_patch
+      assert.deepEqual(patch[id].chain.map(row => row.model), ['z', 'spare-b', 'spare-c'])
+    }
+    assert.equal(JSON.stringify(h.applied[0].body).includes('spareRowOrigins'), false)
+  }
+  assert.deepEqual(bodies[1], bodies[0]); assert.deepEqual(bodies[2], bodies[0])
+})
+
+for (const custom of [false, true]) test(`an original row retains deletion identity after blank text and moves (${custom ? 'custom' : 'builtin'})`, async () => {
+  const h = harness(deletionStatus(3, true, custom)), id = custom ? 'custom:qa' : 'code-complex'
+  h.input(`slot-${id}-spare-provider-1`, ''); h.input(`slot-${id}-spare-model-1`, '')
+  h.click(`slot-${id}-spare-down-1`); h.click(`slot-${id}-spare-remove-2`)
+  h.input(`slot-${id}-spare-model-1`, 'edited-c'); h.click('model-target-all')
+  assert.equal(h.byId('model-section-save').props.disabled, true)
+  assert.match(text(h.tree), /default.*삭제와 다른 체인 편집/)
+  h.byId('model-section-save').props.onClick(); await h.flush(); assert.equal(h.calls.length, 0)
+})
+
+for (const wroteUnconfirmed of [false, true]) test(`empty partial confirmation never claims some saved or definitely no writes (unconfirmed write=${wroteUnconfirmed})`, async () => {
+  const data = customSpareStatus()
+  for (const row of data.profiles) { row.routing.enabled = true; row.native_delegation.backend = 'model-router-auto'; row.native_delegation.auto_supported = true }
+  const h = harness(data); editCustom(h); h.input('model-main-model', 'next-main'); h.click('model-target-all'); h.check('model-target-claire', false)
+  let updates, partial
+  h.intercept((op, body, run) => {
+    if (op === 'delegation-preview') updates = structuredClone(body.updates)
+    if (op === 'apply' && h.applied.length === 1) {
+      if (wroteUnconfirmed) Object.assign(h.data().profiles.find(row => row.name === updates[0].profile).native_delegation.auto_custom_slot_policy, updates[0].custom_slot_policy_patch)
+      partial = { status: 'partial', plan_id: body.plan_id, revision: h.data().revision, applied: [],
+        remaining: updates.map(row => ({ profile: row.profile, key: 'delegation.backends.model-router-auto.slot_policy' })) }
+      return partial
+    }
+    return run()
+  })
+  h.click('model-section-save'); await h.flush()
+  const outcome = [...walk(h.tree)].find(node => node.props?.['aria-live'] === 'polite')
+  assert.match(text(outcome), /모델 변경.*저장했습니다.*이 단계에서 저장이 확인된 항목은 없습니다/)
+  assert.doesNotMatch(text(outcome), /사용자지정 예비 모델’: 일부만 저장했습니다|아무것도 저장하지 않았|설정은 변경되지 않았/)
+  const details = [...walk(outcome)].filter(node => node.type === 'pre').map(node => text(node)).find(value => value.includes('remaining'))
+  assert.deepEqual(JSON.parse(details)['사용자지정 예비 모델'], partial)
+  assert.equal(h.calls.filter(call => call.operation === 'apply').length, 2)
+  const first = h.data().profiles.find(row => row.name === updates[0].profile).native_delegation.auto_custom_slot_policy
+  assert.equal(Boolean(first['custom:qa']), wroteUnconfirmed)
+})
+
+for (const custom of [false, true]) test(`reverting a structural edit resets origins and deletion intent (${custom ? 'custom' : 'builtin'})`, async () => {
+  for (const finalEdit of ['ordinary', 'mixed']) {
+    const h = harness(deletionStatus(3, true, custom)), id = custom ? 'custom:qa' : 'code-complex'
+    h.click(`slot-${id}-spare-remove-1`); h.click(`slot-${id}-fallback-add`)
+    h.input(`slot-${id}-spare-provider-2`, 'vendor'); h.input(`slot-${id}-spare-model-2`, 'spare-b'); h.click(`slot-${id}-spare-up-2`)
+    assert.equal(h.byId('model-section-save').props.disabled, true, 'restoring the original value is not an edit')
+    if (finalEdit === 'ordinary') h.input(`slot-${id}-spare-model-0`, 'z')
+    else {
+      h.input(`slot-${id}-spare-model-1`, 'temp'); h.click(`slot-${id}-spare-remove-1`); h.input(`slot-${id}-spare-model-1`, 'd')
+    }
+    h.click('model-target-all')
+    assert.equal(h.byId('model-section-save').props.disabled, finalEdit === 'mixed')
+    h.byId('model-section-save').props.onClick(); await h.flush()
+    assert.equal(h.applied.length, finalEdit === 'ordinary' ? 1 : 0)
+  }
+})
