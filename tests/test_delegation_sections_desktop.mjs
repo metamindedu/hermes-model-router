@@ -160,6 +160,11 @@ test('save coverage is computed field by field from the bodies actually sent to 
   assert.equal(has([native([{ profile: 'claire', backend: 'model-router' }])], 'native.backend'), true)
   assert.equal(has([native([{ profile: 'claire', backend: 'model-router' }])], 'native.slotPolicy'), false)
   assert.equal(has([native([{ profile: 'claire', backend: 'model-router', slot_policy: spare }, { profile: 'x', backend: 'model-router', slot_policy: spare }])], 'native.slotPolicy'), true)
+  // A custom slot turned off is sent as an explicit OFF entry, not as a missing key.
+  const customView = { ...view, native: { ...view.native, customSlotPolicy: {}, autoCustomSlotPolicy: {}, editedSpares: ['custom:qa'] } }
+  const hasCustom = (sent, key) => a.submittedEditCoverage(customView, sent).has(key)
+  const offBody = { operation: '/delegation-preview', part: 'native', body: { partial_save_schema: 1, updates: [{ profile: 'claire', custom_slot_policy_patch: { 'custom:qa': { mode: 'off', chain: [] } } }] } }
+  assert.equal(hasCustom([offBody], 'native.customSlotPolicy'), true, 'an explicit OFF covers a deleted custom entry')
   assert.equal(has([native([])], 'native.backend'), false, 'nothing sent covers nothing')
   // Profile save: the default counts when the loaded profile or every target received it.
   const routes = (profile, defaultName) => ({ profile, profile_routes: { profiles: [{ name: 'other', description: 'd' }], default: defaultName } })

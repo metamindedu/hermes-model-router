@@ -76,7 +76,7 @@ function harness({ sdk = { ...DIALOG_SDK, ...MENU_SDK }, activeProfile = 'claire
     const index = args.argv.indexOf('model-router'), operation = args.argv[index + 1], body = JSON.parse(args.argv.at(-1))
     calls.push({ operation, body, profile: args.profile })
     const result = operation === 'status' ? structuredClone(data)
-      : operation === 'preview' ? { plan_id: 'test-plan', changes: [{ profile: 'claire', field: 'models.main', before: 'before', after: 'after' }], warnings: [] }
+      : operation === 'preview' ? { plan_id: `test-plan-${calls.length}`, changes: [{ profile: 'claire', field: 'models.main', before: 'before', after: 'after' }], warnings: [] }
         : { status: 'applied', revision: 8 }
     return { code: 0, output: `MODEL_ROUTER_JSON:${JSON.stringify(result)}\n` }
   } }
@@ -127,7 +127,7 @@ function harness({ sdk = { ...DIALOG_SDK, ...MENU_SDK }, activeProfile = 'claire
   }
   render()
   return { calls, catalogCalls, state, render, byId, nodes, picker, pickerIds,
-    flush: async () => { for (let at = 0; at < 20; at++) await Promise.resolve(); render() },
+    flush: async () => { await new Promise(resolve => setImmediate(resolve)); render() },
     click: id => { const node = byId(id); assert.ok(!node.props.disabled); node.props.onClick(); render() },
     selectValue: id => nodes().find(node => node.type === 'Select' && [...walk(node)].some(child => child.props?.id === id)).props.value,
     select: (id, value) => { nodes().find(node => node.type === 'Select' && [...walk(node)].some(child => child.props?.id === id)).props.onValueChange(value); render() },
@@ -325,13 +325,19 @@ test('a catalog choice fills the draft only and is saved through the existing pr
   assert.equal(h.calls.length, 0, 'selection alone saves nothing')
   assert.equal(h.catalogCalls.length, 0, 'no catalog read happens before a menu asks for one')
   h.click('model-section-save'); await h.flush()
-  const payload = h.calls.find(call => call.operation === 'preview').body
+  const appliedIds = h.calls.filter(call => call.operation === 'apply').map(call => call.body.plan_id)
+  const saved = h.calls.flatMap((call, index) => call.operation === 'preview' && appliedIds.includes(`test-plan-${index + 1}`) ? [call.body] : [])
+  assert.deepEqual(saved.map(body => body.save_scope), ['models', 'routing'])
+  assert.equal(appliedIds.length, saved.length, 'each apply refers to a different issued plan')
+  const payload = saved.find(body => body.save_scope === 'models'), slotPayload = saved.find(body => body.save_scope === 'routing')
+  assert.deepEqual(payload.model_targets, ['claire']); assert.deepEqual(payload.routing_targets, [])
+  assert.deepEqual(slotPayload.model_targets, []); assert.deepEqual(slotPayload.routing_targets, ['claire'])
   assert.deepEqual(payload.models.main, route('deepseek', 'deepseek-flash', 'medium'))
   assert.deepEqual(payload.models.title, route('openai-codex', 'gpt-6-luna', 'low'))
   assert.equal(Object.hasOwn(payload.models, 'delegation'), false, 'the delegation model is never sent')
-  assert.deepEqual(payload.routing.slots.design.custom, route('operator', 'independent-slot-model', 'max'), 'the slot level chosen in the menu is saved with it')
-  assert.deepEqual(payload.routing.slots['verify-complex'], declarations()['verify-complex'])
-  assert.deepEqual(Object.keys(payload.routing).sort(), ['enabled', 'slots'])
+  assert.deepEqual(slotPayload.routing.slots.design.custom, route('operator', 'independent-slot-model', 'max'), 'the slot level chosen in the menu is saved with it')
+  assert.deepEqual(slotPayload.routing.slots['verify-complex'], declarations()['verify-complex'])
+  assert.deepEqual(Object.keys(slotPayload.routing).sort(), ['enabled', 'slots'])
 })
 
 test('the menu opens only while enabled and closes through the host close context', () => {

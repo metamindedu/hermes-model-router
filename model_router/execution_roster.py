@@ -24,7 +24,7 @@ _PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z", re.ASCII)
 _BACKENDS = {'model-router', 'model-router-auto', 'model-router-profiles'}
 # The fixed goal prefix of every ask_advisor child (advise_guard.GOAL_MARKER, kept in step by a test).
 _ADVISOR_GOAL = re.compile(r"Advisor consultation [0-9a-f]{12}\. ")
-_ADVISOR_WAIT_SECONDS = 420
+_ADVISOR_WAIT_SECONDS = 24 * 60 * 60
 _ACTIVE = ('requested', 'dispatched', 'queued', 'running', 'unknown')
 
 
@@ -342,8 +342,9 @@ class ExecutionRoster:
             self._resolve_stops(child)
 
     def _waiting_advisor_rows(self, parent):
-        # A waiting row whose call never returned (a lost post hook) stops counting after the host's default
-        # tool deadline (420 s, above the advisor's 300 s), so it cannot block later binds for good.
+        # A waiting row whose call never returned (a lost post hook) stops counting after a long safety
+        # horizon, so it cannot block later binds for good. The advisor has no fixed five-minute cap;
+        # keep this well above any realistic consultation so a long call still binds its child.
         horizon = time.time() - _ADVISOR_WAIT_SECONDS
         return [r for r in self.rows.values() if r['requested'].get('slot') == 'advise' and r['task_index'] == 0
                 and self._same_session(r['parent_session_id'], parent)
@@ -370,7 +371,8 @@ class ExecutionRoster:
         if not pending:
             return found
         try:
-            from tools.delegate_tool_registry import get_subagent_attribution
+            from .native_watchdog import _subagent_registry
+            get_subagent_attribution = _subagent_registry().get_subagent_attribution
         except Exception:
             return found
         for sid, row_id in pending:

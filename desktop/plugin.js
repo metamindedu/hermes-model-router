@@ -762,7 +762,7 @@ export function slotRoutingForSave(draft, editable, slotIds = null) {
 }
 
 // A slot is what the operator assigns a model and a runtime limit to. Order and ids mirror the
-// backend. The advisor's runtime limit is fixed by its tool (`fixedLimit`), not by the slot setting.
+// backend. The advisor's about-five-minute target is set by its tool (`fixedLimit`), not by the slot setting.
 export const TASK_SLOTS = [
   { id: 'design', label: '설계', description: '계획을 세우고 구조를 정하는 작업' },
   { id: 'code-complex', label: '코드 · 복잡', description: '여러 파일에 걸친 구현과 까다로운 수정' },
@@ -770,7 +770,7 @@ export const TASK_SLOTS = [
   { id: 'verify-simple', label: '검증 · 간단', description: '예비 검토와 가벼운 확인' },
   { id: 'verify-complex', label: '검증 · 복잡', description: '최종 의미 검토와 독립 검수' },
   { id: 'computer-use', label: '컴퓨터 유즈', description: '브라우저나 데스크톱 화면을 직접 조작하는 작업' },
-  { id: 'advise', label: '조언', description: '작업 중 판단이 막힐 때 읽기 전용으로 조언만 하는 작업 (ask_advisor 도구)', limitLabel: '5분 고정 제한', fixedLimit: true }
+  { id: 'advise', label: '조언', description: '작업 중 판단이 막힐 때 읽기 전용으로 조언만 하는 작업 (ask_advisor 도구)', limitLabel: '약 5분 목표', fixedLimit: true }
 ].map(slot => Object.freeze(slot))
 // Operator-added slots (status `slot_capabilities.custom_slots`), defined once for every profile and
 // shown after the built-ins. Each profile picks its model on the slot card like a built-in slot; they
@@ -862,6 +862,11 @@ export function mergePartialSlots(stored, submitted) {
   return Object.fromEntries(ids.filter(id => merged[id]).map(id => [id, merged[id]]))
 }
 const slotLabels = ids => ids.map(id => taskSlots().find(slot => slot.id === id)?.label || id).join('·')
+const slotSaveLabel = id => {
+  const slot = taskSlots().find(item => item.id === id)
+  return slot?.custom ? `${slot.label}(${id})` : slot?.label || id
+}
+const slotSaveLabels = ids => ids.map(slotSaveLabel).join('·')
 
 export function toggleName(names, name, checked) {
   const set = new Set(Array.isArray(names) ? names : [])
@@ -1415,6 +1420,8 @@ export async function readPagedStatus(send) {
   const names = first.profile_names
   const rowNames = data => Array.isArray(data?.profiles) ? data.profiles.map(row => row?.name) : null
   const identity = data => data?.readiness_context?.base_identity ?? null
+  const customSlots = data => data?.slot_capabilities?.custom_slots ?? null
+  const customSchema = data => data?.slot_capabilities?.custom_slot_policy_schema ?? null
   const fail = () => { throw new Error(STATUS_CHANGED_MESSAGE) }
   if (!Array.isArray(names) || !rowNames(first) || !sameValue([...rowNames(first), ...first.pending_profiles], names)) fail()
   const rows = [...first.profiles]
@@ -1422,7 +1429,9 @@ export async function readPagedStatus(send) {
   for (let page = 0; pending.length; page++) {
     if (page >= STATUS_PAGE_LIMIT) fail()
     const next = await send({ paged: true, profiles: pending })
-    if (!next || next.revision !== first.revision || identity(next) !== identity(first) || !sameValue(next.profile_names, names) ||
+    if (!next || next.revision !== first.revision || next.store_sha256 !== first.store_sha256 ||
+        next.slot_capabilities?.unified_save_schema !== first.slot_capabilities?.unified_save_schema || identity(next) !== identity(first) || !sameValue(customSlots(next), customSlots(first)) ||
+        customSchema(next) !== customSchema(first) || !sameValue(next.profile_names, names) ||
         !rowNames(next)?.length || !Array.isArray(next.pending_profiles) || !sameValue([...rowNames(next), ...next.pending_profiles], pending)) fail()
     rows.push(...next.profiles)
     pending = next.pending_profiles
@@ -1510,7 +1519,8 @@ export function modelSectionWriteSet({ native = null, store = null, fallback = n
   for (const update of native?.updates || []) {
     const item = entry(update.profile)
     item.method = update.backend ?? null
-    item.slotSpares = has(update, 'slot_policy_patch') ? Object.keys(update.slot_policy_patch) : has(update, 'slot_policy')
+    const patched = [...Object.keys(update.slot_policy_patch || {}), ...Object.keys(update.custom_slot_policy_patch || {})]
+    item.slotSpares = patched.length ? patched : has(update, 'slot_policy')
   }
   for (const update of fallback?.updates || []) {
     if (Object.prototype.hasOwnProperty.call(update, 'native_fallback')) entry(update.profile).conversationSpares = deepClone(update.native_fallback)
@@ -1824,7 +1834,7 @@ function ModelCard({ id, title, description, badge = null, model, notes = [], sp
 const SPARE_MODE_OPTIONS = freezeDeep([{ value: 'off', label: '다른 모델로 전환하지 않음' }, { value: 'custom', label: '예비 모델로 이어가기' }])
 // The spare-model editor every card uses: the mode, then up to five rows with 위로/아래로/삭제, and 추가.
 // `ids` keeps each card's existing element ids. Rows are shown only while the mode is on.
-function SpareChainEditor({ ids, mode, chain, disabled, catalog, onMode, onEntry, onMove, onRemove, onAdd, notes = [] }) {
+function SpareChainEditor({ ids, mode, chain, disabled, catalog, onMode, onEntry, onMove, onRemove, onAdd, onPromote = null, notes = [] }) {
   const rows = mode === 'custom' && Array.isArray(chain) ? chain : []
   return jsxs('div', { id: ids.root, style: { display: 'flex', flexDirection: 'column', gap: '0.65rem', minWidth: 0 }, children: [
     mode ? jsx(ChoiceField, { id: ids.mode, label: '이 모델을 쓸 수 없을 때', value: mode, disabled, options: SPARE_MODE_OPTIONS, onChange: onMode }) : null,
@@ -1834,7 +1844,11 @@ function SpareChainEditor({ ids, mode, chain, disabled, catalog, onMode, onEntry
         labels: { picker: `예비 ${index + 1} 모델`, provider: `예비 ${index + 1} 제공자`, model: `예비 ${index + 1} 모델 ID` },
         route, disabled, catalog, onChange: (field, value) => onEntry(index, field, value) }),
       jsxs('div', { style: { ...styles.actions, alignSelf: 'flex-start' }, children: [
-        jsx(Button, { id: ids.up(index), size: 'sm', variant: 'secondary', disabled: disabled || index === 0, onClick: () => onMove(index, -1), children: '위로' }),
+        jsx(Button, { id: ids.up(index), size: 'sm', variant: 'secondary',
+          disabled: disabled || (index === 0 && !onPromote),
+          onClick: index === 0 && onPromote ? onPromote : () => onMove(index, -1),
+          'aria-label': index === 0 && onPromote ? '1번 예비 모델을 메인 모델과 교체' : undefined,
+          children: index === 0 && onPromote ? '메인으로' : '위로' }),
         jsx(Button, { id: ids.down(index), size: 'sm', variant: 'secondary', disabled: disabled || index === rows.length - 1, onClick: () => onMove(index, 1), children: '아래로' }),
         jsx(Button, { id: ids.remove(index), size: 'sm', variant: 'secondary', disabled, onClick: () => onRemove(index), children: '이 예비 모델 삭제' })
       ] })
@@ -2538,16 +2552,58 @@ export const nativeBackendSelectable = backend => NATIVE_DELEGATION_BACKENDS.som
 const nativeModelMode = backend => ['model-router', 'model-router-auto'].includes(backend)
 const nativeProfileMode = backend => ['model-router-profiles', 'model-router-auto'].includes(backend)
 const nativeSlotPolicyKey = backend => backend === 'model-router-auto' ? 'autoSlotPolicy' : 'slotPolicy'
+const nativeCustomSlotPolicyKey = backend => backend === 'model-router-auto' ? 'autoCustomSlotPolicy' : 'customSlotPolicy'
 export const nativeDraftSlotPolicy = draft => draft?.[nativeSlotPolicyKey(draft?.backend)] || null
+export const nativeDraftCustomSlotPolicy = draft => draft?.[nativeCustomSlotPolicyKey(draft?.backend)] || {}
+const customSlotEntry = (map, id) => map?.[id] || { mode: 'off', chain: [] }
+// A delete gesture removes exact route identities from each frozen receiver chain; it
+// must not turn the loaded profile's surviving routes into a copy to every receiver.
+function removedSpareEntry(before, after, receiver, removed, label) {
+  if (removed === 'replace' || before?.mode !== 'custom' || !Array.isArray(before.chain) || !Array.isArray(after?.chain)) return after
+  const recorded = Array.isArray(removed) ? removed : []
+  let at = 0
+  for (const route of before.chain) if (at < after.chain.length && sameValue(route, after.chain[at])) at++
+  if (after.chain.length >= before.chain.length || at !== after.chain.length) {
+    if (recorded.some(row => before.chain.some(route => sameValue(row, route))) && !sameValue(before, receiver)) {
+      throw new Error(`${label}: 삭제와 다른 체인 편집이 섞여 대상별 대응을 확인할 수 없습니다. 전체 복사 의도를 명시하거나 각 프로필에서 확인하세요.`)
+    }
+    return after
+  }
+  // Derive the net deletion from frozen original/final values; adding then cancelling
+  // a blank row must not erase the earlier deletion or authorize source-only survivors.
+  removed = before.chain.filter(route => !after.chain.some(row => sameValue(row, route)))
+  if (before.chain.some(route => before.chain.filter(row => sameValue(row, route)).length !== 1)) {
+    throw new Error(`${label}: 중복 행의 삭제 대상을 확인할 수 없습니다.`)
+  }
+  const without = entry => (entry?.chain || []).filter(route => !removed.some(row => sameValue(row, route)))
+  if (receiver?.mode !== 'custom' || !Array.isArray(receiver.chain) ||
+      removed.some(row => receiver.chain.filter(route => sameValue(row, route)).length !== 1)) {
+    throw new Error(`${label}: 삭제할 예비 모델을 기존 체인에 정확히 대응시킬 수 없습니다. 해당 프로필의 차이를 확인하거나 적용 대상에서 빼세요.`)
+  }
+  const chain = without(receiver)
+  return { mode: chain.length ? 'custom' : 'off', chain }
+}
+const stripCustomSpares = (draft, frozen) => {
+  if (!draft) return draft
+  const next = { ...draft }
+  next.customSlotPolicy = deepClone(frozen?.customSlotPolicy || {})
+  next.autoCustomSlotPolicy = deepClone(frozen?.autoCustomSlotPolicy || {})
+  return next
+}
 // Spare models are edited per slot only when the loaded profile's plugin stores them that way.
 export const nativeSlotDraftReady = (draft, dto) => dto?.slot_policy_supported === true &&
   [draft?.slotPolicy, draft?.autoSlotPolicy].every(policy => policy && TASK_SLOTS.every(slot => policy[slot.id]))
+// Custom-slot spares are additive and only the updated plugin advertises them; an older profile
+// keeps the field absent, so the editor stays unavailable there.
+export const nativeCustomSlotDraftReady = (draft, dto) => dto?.custom_slot_policy_supported === true &&
+  dto?.custom_policy_schema === 1 && Boolean(draft?.customSlotPolicy) && Boolean(draft?.autoCustomSlotPolicy)
 const nativePolicyEntryError = policy => {
   if (!policy || !['off', 'custom'].includes(policy.mode) || !Array.isArray(policy.chain) ||
     (policy.mode === 'off' && policy.chain.length) || (policy.mode === 'custom' && (!policy.chain.length || policy.chain.length > 5))) return '예비 모델 목록을 확인하세요.'
   const seen = new Set()
-  for (const route of policy.chain) {
+    for (const route of policy.chain) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(route.provider || '') || !/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[[A-Za-z0-9._-]{1,32}\])?$/.test(route.model || '')) return '예비 모델의 제공자와 모델 ID를 정확히 입력하세요.'
+    if (String(route.provider).toLowerCase() === 'keep' || String(route.model).toLowerCase() === 'keep' || String(route.model).includes('://')) return '예비 모델의 제공자와 모델 ID를 정확히 입력하세요.'
     const key = `${route.provider.toLowerCase()}\0${route.model.toLowerCase()}`
     if (seen.has(key)) return '같은 예비 경로를 중복해서 넣을 수 없습니다.'
     seen.add(key)
@@ -2563,16 +2619,24 @@ export function copyNativeDelegationDraft(dto) {
   return { backend: dto.backend, expectedDigest: dto.digest,
     ...(dto.slot_policy ? { slotPolicy: deepClone(dto.slot_policy) } : {}),
     ...(dto.auto_slot_policy ? { autoSlotPolicy: deepClone(dto.auto_slot_policy) } : {}),
+    customSlotPolicy: dto.custom_slot_policy ? deepClone(dto.custom_slot_policy) : {},
+    autoCustomSlotPolicy: dto.auto_custom_slot_policy ? deepClone(dto.auto_custom_slot_policy) : {},
     profile_routes: deepClone(dto.profile_routes), allowProfileAccess: false, descriptionEdits: {} }
 }
 
 // `part` limits the check to what an update carries: 'native' sends no allow-list (the stored one,
 // which may still name a deleted profile, is left as it is), 'profiles' sends no spare policy.
-export function nativeDelegationValidation(draft, profileNames, part = 'all') {
+export function nativeDelegationValidation(draft, profileNames, part = 'all', scope = null) {
   if (!draft || !NATIVE_DELEGATION_BACKENDS.some(item => item.value === draft.backend)) return '작업을 맡기는 방식을 선택하세요.'
   if (part !== 'profiles' && draft.sendPolicy !== false) {
     for (const slot of TASK_SLOTS) {
+      if (scope && !(scope.slotIds || []).includes(slot.id)) continue
       const issue = nativePolicyEntryError(nativeDraftSlotPolicy(draft)?.[slot.id])
+      if (issue) return `${slot.label}: ${issue}`
+    }
+    for (const slot of taskSlots().filter(item => item.custom)) {
+      if (scope && !(scope.customIds || []).includes(slot.id)) continue
+      const issue = nativePolicyEntryError(nativeDraftCustomSlotPolicy(draft)[slot.id] || { mode: 'off', chain: [] })
       if (issue) return `${slot.label}: ${issue}`
     }
   }
@@ -2591,8 +2655,8 @@ export function nativeDelegationValidation(draft, profileNames, part = 'all') {
 // The part an update leaves out is kept by the writer exactly as stored, including a key that is
 // absent: 'native' omits `profile_routes`; 'profiles' omits the spare policy; a 'native' update
 // whose spare models are not on screen (`sendPolicy: false`) omits the policy as well.
-export function buildNativeDelegationPreviewBody(revision, profile, draft, dto, profileNames, part = 'all') {
-  const error = nativeDelegationValidation(draft, profileNames, part)
+export function buildNativeDelegationPreviewBody(revision, profile, draft, dto, profileNames, part = 'all', scope = null) {
+  const error = nativeDelegationValidation(draft, profileNames, part, scope)
   if (error) throw new Error(error)
   if (draft.expectedDigest !== dto?.digest) throw new Error('다른 곳에서 작업 분담 설정이 바뀌었습니다. 입력 내용을 확인하고 상태를 다시 불러오세요.')
   if (dto?.editable !== true || dto.supported !== true || typeof dto.digest !== 'string') throw new Error('이 프로필의 작업 분담 설정은 현재 바꿀 수 없습니다.')
@@ -2630,11 +2694,16 @@ export function nativeDelegationTargetReason(row, backend, slotCopy = false, ori
 
 // Whether the operator changed anything one part saves, compared with what was loaded.
 // 'native' is the model section's method and spare models, 'profiles' the profile delegation section.
-const NATIVE_PART_KEYS = { native: ['backend', 'slotPolicy', 'autoSlotPolicy'], profiles: ['profile_routes'], all: ['backend', 'slotPolicy', 'autoSlotPolicy', 'profile_routes'] }
+const NATIVE_PART_KEYS = { native: ['backend', 'slotPolicy', 'autoSlotPolicy', 'customSlotPolicy', 'autoCustomSlotPolicy'], profiles: ['profile_routes'], all: ['backend', 'slotPolicy', 'autoSlotPolicy', 'customSlotPolicy', 'autoCustomSlotPolicy', 'profile_routes'] }
 export function nativeDelegationDraftChanged(draft, dto, part = 'all') {
   const loaded = copyNativeDelegationDraft(dto)
   if (!draft || !loaded || !NATIVE_PART_KEYS[part]) return false
-  return NATIVE_PART_KEYS[part].some(key => !sameValue(draft[key] ?? null, loaded[key] ?? null))
+  return NATIVE_PART_KEYS[part].some(key => {
+    if (key === 'customSlotPolicy' || key === 'autoCustomSlotPolicy') {
+      return taskSlots().some(slot => slot.custom && !sameValue(customSlotEntry(draft[key], slot.id), customSlotEntry(loaded[key], slot.id)))
+    }
+    return !sameValue(draft[key] ?? null, loaded[key] ?? null)
+  })
 }
 
 // Why a profile cannot take the profile delegation section's save: it saves only to profiles whose
@@ -2738,8 +2807,36 @@ export function planNativeDelegationBatch(revision, origin, targets, draft, base
   const frozen = copyNativeDelegationDraft(baselines[origin])
   const backendEdited = Boolean(frozen && draft.backend !== frozen.backend)
   const policyKey = nativeSlotPolicyKey(draft.backend)
+  const customPolicyKey = nativeCustomSlotPolicyKey(draft.backend)
   const copySlots = part === 'native' && nativeModelMode(draft.backend) && nativeSlotDraftReady(draft, source)
   const editedSpares = delta && copySlots ? TASK_SLOTS.map(slot => slot.id).filter(id => !sameValue(draft[policyKey]?.[id] ?? null, frozen?.[policyKey]?.[id] ?? null)) : []
+  const explicitCustomEdits = options?.customEdits && typeof options.customEdits === 'object' ? options.customEdits : null
+  const customEditedSpares = delta && part === 'native' && nativeCustomSlotDraftReady(draft, source)
+    ? (explicitCustomEdits
+        ? taskSlots().filter(slot => slot.custom && Object.hasOwn(explicitCustomEdits, slot.id)).map(slot => slot.id)
+        : taskSlots().filter(slot => slot.custom && !sameValue(customSlotEntry(draft[customPolicyKey], slot.id), customSlotEntry(frozen[customPolicyKey], slot.id))).map(slot => slot.id))
+    : []
+  const customEditAny = Boolean(frozen && taskSlots().some(slot => slot.custom &&
+    (!sameValue(customSlotEntry(draft.customSlotPolicy, slot.id), customSlotEntry(frozen.customSlotPolicy, slot.id)) ||
+     !sameValue(customSlotEntry(draft.autoCustomSlotPolicy, slot.id), customSlotEntry(frozen.autoCustomSlotPolicy, slot.id)))))
+  if (part !== 'profiles') {
+    const customEditHidden = Boolean(frozen && taskSlots().some(slot => slot.custom && !sameValue(
+      customSlotEntry(draft[draft.backend === 'model-router-auto' ? 'customSlotPolicy' : 'autoCustomSlotPolicy'], slot.id),
+      customSlotEntry(frozen[draft.backend === 'model-router-auto' ? 'customSlotPolicy' : 'autoCustomSlotPolicy'], slot.id))))
+    if (customEditAny && (!nativeModelMode(draft.backend) || draft.backend !== frozen.backend)) {
+      throw new Error('사용자지정 슬롯 예비 모델은 방식을 바꾸면서 함께 저장할 수 없습니다. 방식을 먼저 저장하거나 예비 모델 편집을 되돌리세요.')
+    }
+    if (customEditHidden) {
+      throw new Error('다른 방식에 남아 있는 사용자지정 예비 모델 편집이 있습니다. 그 방식을 불러와 저장하거나 편집을 되돌리세요.')
+    }
+    if (customEditAny && !customEditedSpares.length && !delta) {
+      throw new Error('사용자지정 슬롯 예비 모델은 현재 설정 전체 복사로 저장할 수 없습니다. 전체 복사를 끄고 현재 프로필만 대상으로 저장하세요.')
+    }
+  }
+  const validationScope = part === 'native'
+    ? (delta ? { slotIds: [...editedSpares], customIds: [...customEditedSpares] }
+      : { slotIds: TASK_SLOTS.map(slot => slot.id), customIds: [] })
+    : null
   const routesPatch = delta && part === 'profiles' ? profileRoutesPatch(draft.profile_routes, frozen?.profile_routes, draft.descriptionEdits) : null
   const defaultChanged = (draft.profile_routes?.default ?? null) !== (frozen?.profile_routes?.default ?? null)
   const updates = targets.map(name => {
@@ -2810,7 +2907,7 @@ export function planNativeDelegationBatch(revision, origin, targets, draft, base
         (next.profile_routes.default !== null && next.profile_routes.default !== baseline.profile_routes.default)
       if (addsAccess && !next.allowProfileAccess) throw new Error('허용할 프로필의 계정과 기능을 확인한 뒤, 아래 사용 허용에 체크하세요.')
     }
-    const full = buildNativeDelegationPreviewBody(revision, name, next, row.native_delegation, names, part).updates[0]
+    const full = buildNativeDelegationPreviewBody(revision, name, next, row.native_delegation, names, part, validationScope).updates[0]
     if (!delta) return full
     // Partial 'native': the method only when edited, and only the edited slots' spare models.
     const update = { profile: full.profile, expected_digest: full.expected_digest, allow_profile_access: false }
@@ -2818,23 +2915,135 @@ export function planNativeDelegationBatch(revision, origin, targets, draft, base
     if (editedSpares.length) {
       if (!backendEdited && baseline.backend !== draft.backend) skipped[name] = nativeMethodMismatchReason(baseline.backend)
       else {
-        update.slot_policy_patch = Object.fromEntries(editedSpares.map(id => [id, deepClone(draft[policyKey][id])]))
+        update.slot_policy_patch = Object.fromEntries(editedSpares.map(id => {
+          const entry = removedSpareEntry(frozen?.[policyKey]?.[id], draft[policyKey][id],
+            copyNativeDelegationDraft(baseline)?.[policyKey]?.[id], draft.spareRemovals?.[`${draft.backend}/${id}`], `${name}: ${id}`)
+          return [id, deepClone(entry)]
+        }))
         update.allow_additional_cost = Object.values(update.slot_policy_patch).some(entry => entry.mode === 'custom')
       }
     }
-    return update.backend || update.slot_policy_patch ? update : null
+    if (customEditedSpares.length) {
+      update.backend = draft.backend
+      update.custom_slot_policy_patch = Object.fromEntries(customEditedSpares.map(id =>
+        [id, deepClone((explicitCustomEdits && Object.hasOwn(explicitCustomEdits, id) ? explicitCustomEdits[id] : (draft[customPolicyKey] || {})[id]) || { mode: 'off', chain: [] })]))
+      update.allow_additional_cost = update.allow_additional_cost === true ||
+        Object.values(update.custom_slot_policy_patch).some(entry => entry.mode === 'custom')
+    }
+    return update.backend || update.slot_policy_patch || update.custom_slot_policy_patch ? update : null
   }).filter(Boolean)
   // Nothing visible was edited: an empty plan, not an error (the caller sends nothing).
-  if (delta && !updates.length && part === 'native' && !backendEdited && !editedSpares.length) return { body: { partial_save_schema: PARTIAL_SAVE_SCHEMA, expected_revision: revision, updates: [] }, skipped }
+  if (delta && !updates.length && part === 'native' && !backendEdited && !editedSpares.length && !customEditedSpares.length) return { body: { partial_save_schema: PARTIAL_SAVE_SCHEMA, expected_revision: revision, updates: [] }, skipped }
   const skippedText = Object.entries(skipped).map(([name, reason]) => `${name}: ${reason}`).join(' ')
   if (delta && !updates.length) throw new Error(part === 'profiles'
     ? (skippedText ? `바뀐 전문 프로필 설정을 받을 수 있는 프로필이 적용 대상에 없습니다. ${skippedText}` : '바뀐 전문 프로필 설정이 없어 저장할 것이 없습니다.')
     : `바꾼 슬롯 예비 모델을 받을 수 있는 프로필이 적용 대상에 없습니다. ${Object.entries(skipped).map(([name, reason]) => `${name}: ${reason}`).join(' ')}`.trim())
-  return { body: { ...(partial ? { partial_save_schema: PARTIAL_SAVE_SCHEMA } : {}), expected_revision: revision, updates }, skipped }
+  // A full copy can be a no-op for a v3 target's built-in policy. Drop such an unchanged policy
+  // from that target's update first; only a real v3 change needs the single-profile custom wire.
+  if (options?.copyAll && part !== 'profiles') {
+    for (const update of updates) {
+      if (!update.slot_policy) continue
+      const baseline = baselines[update.profile]
+      const backend = update.backend || baseline?.backend
+      const key = backend === 'model-router-auto' ? 'auto_slot_policy' : 'slot_policy'
+      if (baseline?.[key] && sameValue(update.slot_policy, baseline[key])) { delete update.slot_policy; delete update.allow_additional_cost }
+    }
+  }
+  // A v3 stored block needs the custom-wire marker even when this save only edits built-in
+  // spares: the backend must be allowed to preserve its custom_fallbacks. The marker is
+  // single-profile only, so a multi-target built-in save that really changes a v3 profile is refused
+  // here rather than by a backend field error.
+  const touchesSpares = part !== 'profiles' && updates.some(update => update.slot_policy || update.slot_policy_patch || update.custom_slot_policy_patch)
+  const v3Targets = updates.filter(update => {
+    if (!update.slot_policy && !update.slot_policy_patch && !update.custom_slot_policy_patch) return false
+    const baseline = baselines[update.profile]
+    const backend = update.backend || baseline?.backend
+    return (backend === 'model-router' && baseline?.policy_schema === 3) ||
+      (backend === 'model-router-auto' && baseline?.auto_policy_schema === 3)
+  }).map(update => update.profile)
+  const builtinV3Batch = Boolean(partial && touchesSpares && v3Targets.length && !customEditedSpares.length && options?.builtinV3Batch === true)
+  if (builtinV3Batch) {
+    const unsupported = updates.filter(update => rows.find(row => row.name === update.profile)?.native_delegation?.custom_slot_policy_supported !== true).map(update => update.profile)
+    if (unsupported.length) throw new Error(`다음 프로필의 v3 예비 모델 일괄 저장 지원을 확인할 수 없습니다: ${unsupported.join(', ')}. 플러그인을 업데이트하세요.`)
+  }
+  if (touchesSpares && !customEditedSpares.length && !builtinV3Batch) {
+    const otherV3 = v3Targets.filter(name => name !== origin)
+    if (otherV3.length) {
+      throw new Error(`사용자지정 슬롯 예비 정책이 있는 다른 프로필(${otherV3.join(', ')})은 해당 프로필을 불러와 저장하세요.`)
+    }
+    if (v3Targets.length && updates.length !== 1) {
+      throw new Error('사용자지정 슬롯 예비 정책이 있는 프로필은 현재 프로필 한 곳에만 저장할 수 있습니다. 적용 대상을 현재 프로필만 남기세요.')
+    }
+    if (options?.activeProfile && v3Targets.some(name => name !== options.activeProfile)) {
+      throw new Error(`사용자지정 슬롯 예비 정책이 있는 프로필(${v3Targets.join(', ')})은 실제로 사용 중인 Hermes 프로필에서만 저장할 수 있습니다. Hermes 프로필을 ${v3Targets[0]}로 전환한 뒤 다시 시도하세요.`)
+    }
+  }
+  const customWire = customEditedSpares.length > 0 || builtinV3Batch || (touchesSpares && updates.length === 1 && v3Targets.length === 1 && v3Targets[0] === origin)
+  return { body: { ...(partial ? { partial_save_schema: PARTIAL_SAVE_SCHEMA } : {}), ...(customWire ? { custom_slot_policy_schema: 1 } : {}), ...(builtinV3Batch ? { builtin_v3_batch_schema: 1 } : {}), expected_revision: revision, updates }, skipped }
+}
+
+const validStoreSha = sha => sha === 'absent' || (typeof sha === 'string' && /^[0-9a-f]{64}$/.test(sha))
+const saveAuthority = data => ({ baseIdentity: data?.readiness_context?.base_identity, revision: data?.revision, storeSha: data?.store_sha256, unifiedSaveSchema: data?.slot_capabilities?.unified_save_schema ?? null, builtinBatchSchema: data?.slot_capabilities?.builtin_v3_batch_schema ?? null, customPolicySchema: data?.slot_capabilities?.custom_slot_policy_schema ?? null })
+
+// Rebuild only the custom delta, never copy another slot's consent. A fresh total digest
+// is a CAS token, not permission: authorize each edited raw row against the frozen DTO first.
+function prepareCustomStep(intent, status, revision, storeSha, readback = false) {
+  const { origin, targets, backend, edits, baseIdentity, baselines } = intent
+  if (!targets.length || targets.length > 32) throw new Error('사용자지정 예비 모델을 저장할 프로필을 1~32개 선택하세요.')
+  if (edits.some(edit => edit.backend !== backend)) throw new Error('다른 방식에 남아 있는 사용자지정 예비 모델 편집을 먼저 되돌리세요.')
+  if (baselines[origin]?.backend !== backend) throw new Error('사용자지정 예비 모델을 편집한 방식을 유지하거나 편집을 되돌리세요.')
+  if (status?.slot_capabilities?.unified_save_schema !== 1 || !partialSaveCapable(status) || status.slot_capabilities.custom_slot_policy_schema !== 1) {
+    throw new Error(`${origin}: 사용자지정 예비 모델 통합 저장을 지원하지 않습니다. 플러그인을 업데이트하고 게이트웨이를 다시 시작하세요.`)
+  }
+  if (!PREPARATION_ID_RE.test(baseIdentity || '') || status?.readiness_context?.base_identity !== baseIdentity) throw new Error('연결된 설치가 바뀌었습니다. 원래 연결에서 상태를 다시 불러오세요.')
+  if (!validStoreSha(storeSha) || status.store_sha256 !== storeSha || status.revision !== revision) throw new Error('공유 저장소가 바뀌었습니다. 상태를 새로고침하고 다시 확인하세요.')
+  const defs = customSlotDefinitions(status)
+  for (const edit of edits) {
+    if (edit.invalid || !edit.definition || !sameValue(defs.find(slot => slot.id === edit.id), edit.definition)) throw new Error(`사용자지정 슬롯 정의가 바뀌었습니다: ${edit.id}. 상태를 새로고침하고 다시 확인하세요.`)
+    if (!sameValue(edit.authority, intent.editAuthority)) throw new Error(`${edit.id}: 편집을 시작한 설치 또는 저장소 기준이 바뀌었습니다. 새로고침 후 다시 편집하세요.`)
+    const issue = nativePolicyEntryError(edit.value)
+    if (issue) throw new Error(`${edit.id}: ${issue}`)
+    // All values are validated above; target-specific patches are built below.
+  }
+  const customKey = nativeCustomSlotPolicyKey(backend)
+  const valueFor = (name, edit) => removedSpareEntry(
+    customSlotEntry(copyNativeDelegationDraft(baselines[origin])?.[customKey], edit.id), edit.value,
+    customSlotEntry(copyNativeDelegationDraft(baselines[name])?.[customKey], edit.id), edit.removals, `${name}: ${edit.id}`)
+  const digests = {}
+  for (const name of new Set([origin, ...targets])) {
+    const row = status.profiles?.find(item => item.name === name)
+    if (!row) throw new Error(`${name}: 프로필을 더 이상 찾을 수 없습니다. 적용 대상을 확인하세요.`)
+    const dto = row.native_delegation
+    const reason = nativeDelegationTargetReason(row, backend, true, origin)
+    if (reason || dto?.backend !== backend || dto.custom_slot_policy_supported !== true || dto.custom_policy_schema !== 1 || !PREPARATION_ID_RE.test(dto.digest || '')) throw new Error(`${name}: ${reason || '선택한 방식의 사용자지정 예비 모델 저장을 지원하지 않습니다.'}`)
+    for (const edit of edits) {
+      const { id } = edit
+      const value = targets.includes(name) ? valueFor(name, edit) : edit.value
+      if (readback && targets.includes(name)) {
+        const policy = backend === 'model-router-auto' ? dto.auto_custom_slot_policy : dto.custom_slot_policy
+        if (!policy || !sameValue(customSlotEntry(policy, id), value)) throw new Error(`${name}: ${id} 예비 모델의 실제 저장값을 확인할 수 없습니다.`)
+        continue
+      }
+      const token = baselines[name]?.custom_row_digests?.[backend]?.[id]
+      if (!PREPARATION_ID_RE.test(token || '') || dto.custom_row_digests?.[backend]?.[id] !== token) throw new Error(`${name}: ${id} 예비 설정이 바뀌었거나 통합 저장을 지원하지 않습니다. 상태를 다시 확인하세요.`)
+    }
+    digests[name] = dto.digest
+  }
+  return { digests, body: { partial_save_schema: 1, custom_slot_policy_schema: 1, expected_revision: revision,
+    ...(!targets.includes(origin) ? { expected_origin: { profile: origin, digest: digests[origin] } } : {}),
+    updates: targets.map(profile => {
+      const customPatch = Object.fromEntries(edits.map(edit => [edit.id, valueFor(profile, edit)]))
+      return { profile, backend, expected_digest: digests[profile], allow_profile_access: false,
+        custom_slot_policy_patch: customPatch, allow_additional_cost: Object.values(customPatch).some(entry => entry.mode === 'custom') }
+    }) } }
 }
 
 export function nativeDelegationSnapshotCurrent(snapshot, status) {
   if (status?.revision !== snapshot.revision) return false
+  if (snapshot.nativePart !== 'profiles') {
+    if ((status?.slot_capabilities?.custom_slot_policy_schema ?? null) !== (snapshot.customPolicySchema ?? null)) return false
+    if (!sameValue(customSlotDefinitions(status), snapshot.customDefinitions || [])) return false
+  }
   try {
     buildNativeDelegationBatchBody(snapshot.revision, snapshot.profile, snapshot.nativeTargets,
       snapshot.nativeDraft, snapshot.nativeBaselines, status.profiles, snapshot.nativePart || 'all', snapshot.nativeOptions || {})
@@ -2912,14 +3121,26 @@ export function submittedEditCoverage(view, sent) {
         const withBackend = (updates || []).filter(update => has(update, 'backend'))
         if (every(withBackend, update => update.backend === view.native.backend)) covered.add('native.backend')
         if (every(updates, update => update.backend === view.native.backend)) covered.add('native.copy')
-        const spares = (updates || []).filter(update => has(update, 'slot_policy_patch') || has(update, 'slot_policy'))
-        const key = view.native.backend === 'model-router-auto' ? 'autoSlotPolicy' : 'slotPolicy'
-        const edited = Array.isArray(view.native.editedSpares) ? view.native.editedSpares : []
-        const carries = update => {
-          const sent = update.slot_policy_patch || update.slot_policy
-          return edited.every(id => has(sent, id)) && Object.keys(sent).every(id => sameValue(sent[id], view.native[key]?.[id] ?? null))
+        const key = nativeSlotPolicyKey(view.native.backend)
+        const customKey = nativeCustomSlotPolicyKey(view.native.backend)
+        const edited = view.native.editedSpares || []
+        for (const [field, custom] of [[key, false], [customKey, true]]) {
+          const carrying = (updates || []).filter(update => custom ? update.custom_slot_policy_patch : update.slot_policy_patch || update.slot_policy)
+          const ids = edited.filter(id => id.startsWith('custom:') === custom)
+          if (every(carrying, update => {
+            const map = custom ? update.custom_slot_policy_patch : update.slot_policy_patch || update.slot_policy
+            return ids.every(id => has(map, id)) && Object.entries(map).every(([id, value]) => {
+              try {
+                const desired = custom ? customSlotEntry(view.native[field], id) : view.native[field]?.[id]
+                const before = copyNativeDelegationDraft(view.native.baselines?.[view.profile])?.[field]?.[id] || { mode: 'off', chain: [] }
+                const receiver = copyNativeDelegationDraft(view.native.baselines?.[update.profile])?.[field]?.[id] || { mode: 'off', chain: [] }
+                const removed = custom ? view.native.customEdits?.[`${view.native.backend}/${id}`]?.removals
+                  : update.slot_policy_patch ? view.native.spareRemovals?.[`${view.native.backend}/${id}`] : null
+                return sameValue(value, removedSpareEntry(before, desired, receiver, removed, update.profile))
+              } catch { return false }
+            })
+          })) covered.add(`native.${field}`)
         }
-        if (every(spares, carries)) covered.add(`native.${key}`)
       } else if (part === 'native') {
         if (every(updates, update => update.backend === view.native.backend)) { covered.add('native.backend'); covered.add('native.copy') }
         if (every(updates, update => update.backend === 'model-router' && sameValue(update.slot_policy, view.native.slotPolicy))) covered.add('native.slotPolicy')
@@ -3149,9 +3370,31 @@ function NativeDelegationCard({ dto, draft, targets, disabled, onChange, catalog
   const locked = disabled || dto?.editable !== true || !draft || stale
   const selected = Array.isArray(targets) ? targets : []
   const spareReady = nativeSlotDraftReady(draft, dto)
-  const updateSparePolicy = (slot, updater) => onChange(current => {
+  const customSpareReady = nativeCustomSlotDraftReady(draft, dto) && slots.customSpareReady === true
+  const updateSparePolicy = (slot, updater, removedRoute = null) => onChange(current => {
+    if (String(slot).startsWith('custom:')) {
+      const key = nativeCustomSlotPolicyKey(current.backend)
+      const map = current[key] && typeof current[key] === 'object' ? { ...current[key] } : {}
+      const next = updater(map[slot] || { mode: 'off', chain: [] })
+      if (next.mode === 'off') delete map[slot]
+      else map[slot] = next
+      const token = `${current.backend}/${slot}`
+      const edits = { ...current.customEdits }
+      const prior = edits[token]
+      const value = customSlotEntry(map, slot)
+      if (sameValue(value, customSlotEntry(slots.frozenNative?.[key], slot))) delete edits[token]
+      else edits[token] = { ...prior, id: slot, backend: current.backend, value,
+        removals: removedRoute === 'replace' || prior?.removals === 'replace' ? 'replace' : [...(prior?.removals || []), ...(removedRoute ? [deepClone(removedRoute)] : [])],
+        authority: prior?.authority || deepClone(slots.editAuthority),
+        definition: prior?.definition || slots.definitions.find(item => item.id === slot) || null }
+      return { ...current, [key]: map, customEdits: edits }
+    }
     const key = nativeSlotPolicyKey(current.backend)
-    return { ...current, [key]: { ...current[key], [slot]: updater(current[key][slot]) } }
+    const token = `${current.backend}/${slot}`
+    const removals = { ...current.spareRemovals }
+    if (removedRoute === 'replace' || removals[token] === 'replace') removals[token] = 'replace'
+        else if (removedRoute) removals[token] = [...(removals[token] || []), deepClone(removedRoute)]
+    return { ...current, spareRemovals: removals, [key]: { ...current[key], [slot]: updater(current[key][slot]) } }
   })
   // A stored method the page no longer offers is shown as the current value only: its item is
   // disabled and a pick of it is ignored. Going back to it is the explicit revert button below.
@@ -3167,6 +3410,16 @@ function NativeDelegationCard({ dto, draft, targets, disabled, onChange, catalog
     const sameAsCoder = Boolean(coder && resolved && coder.model && coder.provider === resolved.provider && coder.model === resolved.model)
     const primaryLocked = slots.disabled || !slots.support.editable
     const spare = spareReady && !slot.custom ? nativeDraftSlotPolicy(draft)[slot.id] : null
+    const customSpare = slot.custom && customSpareReady ? (nativeDraftCustomSlotPolicy(draft)[slot.id] || { mode: 'off', chain: [] }) : null
+    const activeSpare = slot.custom ? customSpare : spare
+    const customExpired = Boolean(slot.custom && customSpare && customSpare.mode === 'custom' && !Array.isArray(customSpare.chain))
+    const firstSpare = spare?.mode === 'custom' ? spare.chain?.[0] : null
+    const promotable = Boolean(firstSpare?.provider && firstSpare?.model && resolved?.provider && resolved?.model &&
+      String(resolved.reasoning || '').trim() && !locked && !primaryLocked && typeof slots.onPromoteSpare === 'function' &&
+      !(String(firstSpare.provider).trim().toLowerCase() === String(resolved.provider).trim().toLowerCase() &&
+        String(firstSpare.model).trim().toLowerCase() === String(resolved.model).trim().toLowerCase()))
+    const promoteNote = promotable ? jsx('p', { id: `slot-${slot.id}-promote-note`, role: 'note', style: styles.hint,
+      children: '1번 예비 모델의 ‘메인으로’를 누르면 이 슬롯의 메인 모델이 되고, 기존 메인 모델은 1번 예비 모델로 내려갑니다. 승격된 모델에는 기존 메인 모델의 추론 강도를 적용합니다(예비 모델 항목은 추론 강도를 저장하지 않습니다).' }) : null
     const model = [
       jsx(ChoiceField, { id: `slot-${slot.id}-follow`, label: '모델 기준', value: declaration.follow, disabled: primaryLocked,
         options: SLOT_FOLLOW_OPTIONS, onChange: follow => slots.onFollow(slot.id, follow) }),
@@ -3182,18 +3435,35 @@ function NativeDelegationCard({ dto, draft, targets, disabled, onChange, catalog
         ] })
     ]
     const notes = [
+      promoteNote,
+      customExpired ? jsx('p', { id: `slot-${slot.id}-custom-expired`, role: 'note', style: styles.warning,
+        children: '저장된 사용자지정 슬롯 정의가 바뀌어 예비 모델 승인이 만료되었습니다. 예비 모델을 다시 확인해 저장하거나 사용 안 함으로 바꾸세요.' }) : null,
       sameAsCoder ? jsx('p', { id: 'slot-verify-same-model-note', role: 'note', style: styles.hint, children: '‘코드 · 복잡’과 같은 모델입니다. 같은 모델이 하는 검수는 다른 모델이 하는 검수와 같지 않습니다.' }) : null
     ]
     const ids = { root: `slot-${slot.id}-fallback`, mode: `slot-${slot.id}-fallback-mode`, add: `slot-${slot.id}-fallback-add`,
       picker: index => `slot-${slot.id}-spare-picker-${index}`, provider: index => `slot-${slot.id}-spare-provider-${index}`, model: index => `slot-${slot.id}-spare-model-${index}`,
       up: index => `slot-${slot.id}-spare-up-${index}`, down: index => `slot-${slot.id}-spare-down-${index}`, remove: index => `slot-${slot.id}-spare-remove-${index}` }
-    const spareEditor = spare ? jsx(SpareChainEditor, { ids, mode: spare.mode, chain: spare.chain, disabled: locked, catalog,
-      onMode: mode => updateSparePolicy(slot.id, current => ({ mode, chain: mode === 'off' ? [] : current.chain.length ? current.chain : [{ provider: '', model: '' }] })),
-      onEntry: (index, field, value) => updateSparePolicy(slot.id, current => ({ ...current, chain: current.chain.map((item, at) => at === index ? { ...item, [field]: value } : item) })),
-      onMove: (index, delta) => updateSparePolicy(slot.id, current => ({ ...current, chain: moveChainEntry(current.chain, index, delta) })),
-      onRemove: index => updateSparePolicy(slot.id, current => ({ ...current, chain: current.chain.filter((_, at) => at !== index) })),
-      onAdd: () => updateSparePolicy(slot.id, current => ({ ...current, chain: [...current.chain, { provider: '', model: '' }] })) })
-      : jsx('p', { style: styles.hint, children: slot.custom ? '사용자지정 슬롯은 예비 모델을 지원하지 않습니다. 이 모델을 쓸 수 없으면 작업이 실패합니다.' : '이 슬롯의 예비 모델은 플러그인을 업데이트한 뒤 설정할 수 있습니다.' })
+    const spareEditor = activeSpare ? jsx(SpareChainEditor, { ids, mode: activeSpare.mode, chain: activeSpare.chain, disabled: locked, catalog,
+      onPromote: !slot.custom && promotable ? () => slots.onPromoteSpare(slot.id) : null,
+      onMode: mode => updateSparePolicy(slot.id, current => {
+        const chain = Array.isArray(current.chain) ? current.chain : []
+        return { mode, chain: mode === 'off' ? [] : chain.length ? chain : [{ provider: '', model: '' }] }
+      }, 'replace'),
+      onEntry: (index, field, value) => updateSparePolicy(slot.id, current => ({ ...current,
+        chain: (Array.isArray(current.chain) ? current.chain : []).map((item, at) => at === index ? { ...item, [field]: value } : item) })),
+      onMove: (index, delta) => updateSparePolicy(slot.id, current => ({ ...current,
+        chain: moveChainEntry(Array.isArray(current.chain) ? current.chain : [], index, delta) })),
+      onRemove: index => updateSparePolicy(slot.id, current => {
+        const chain = (Array.isArray(current.chain) ? current.chain : []).filter((_, at) => at !== index)
+        return { ...current, mode: chain.length ? 'custom' : 'off', chain }
+      }, activeSpare.chain?.[index]),
+      onAdd: () => updateSparePolicy(slot.id, current => ({ ...current,
+        chain: [...(Array.isArray(current.chain) ? current.chain : []), { provider: '', model: '' }] })) })
+      : jsx('p', { style: styles.hint, children: slot.custom
+        ? (dto?.custom_slot_policy_supported === true
+          ? '사용자지정 슬롯 예비 모델을 편집하려면 적용 대상을 선택하고 플러그인 버전을 확인하세요.'
+          : '이 프로필의 플러그인은 사용자지정 슬롯 예비 모델을 지원하지 않습니다.')
+        : '이 슬롯의 예비 모델은 플러그인을 업데이트한 뒤 설정할 수 있습니다.' })
     // The slot's runtime limit as saved for the loaded profile (edited in the time-limit section).
     const limit = slot.limitLabel || slots.limitText?.(slot.id) || ''
     return jsx(ModelCard, { id: `slot-${slot.id}`, title: slot.custom ? `${slot.label} · 사용자지정` : slot.label, description: slot.description,
@@ -3219,8 +3489,10 @@ function NativeDelegationCard({ dto, draft, targets, disabled, onChange, catalog
         slots.support.available && !slots.support.editable ? jsx('p', { id: 'slot-blocked-note', role: 'note', style: styles.warning, children: `다음 프로필의 플러그인을 먼저 업데이트해야 슬롯별 모델을 저장할 수 있습니다: ${slots.support.blocking.join(', ')}. 그때까지 아래 슬롯 모델은 읽기 전용입니다.` }) : null,
         slots.support.available && !spareReady ? jsx('p', { id: 'slot-spare-update-note', role: 'note', style: styles.hint, children: '슬롯별 예비 모델은 이 프로필의 플러그인을 업데이트한 뒤 설정할 수 있습니다.' }) : null,
         slots.support.available && slots.support.editable && slots.firstSave ? jsx('p', { id: 'slot-first-save-note', role: 'note', style: styles.warning, children: '슬롯 설정을 처음 저장하기 전에: 플러그인을 업데이트한 뒤 다시 시작하지 않은 Hermes 창이나 게이트웨이가 있으면 먼저 다시 시작하세요. 이전 버전으로 실행 중인 곳은 슬롯 설정을 읽지 못해, 다시 시작할 때까지 맡긴 작업을 거절합니다.' }) : null,
+        customSpareReady && (draft?.backend === 'model-router-auto' ? dto?.auto_policy_schema !== 3 : dto?.policy_schema !== 3) ? jsx('p', { id: 'custom-spare-first-save-note', role: 'note', style: styles.warning, children: '사용자지정 슬롯 예비 모델을 처음 저장하기 전에: 플러그인을 업데이트한 뒤 다시 시작하지 않은 Hermes 창이나 게이트웨이가 있으면 먼저 다시 시작하세요. 이전 버전은 사용자지정 예비 모델을 읽지 못합니다. 이 승인은 공유 저장소 리비전에 묶여, 모델·슬롯 등 저장소를 바꾸면 만료됩니다. 만료되면 재승인하거나 사용 안 함으로 바꿀 때까지 해당 사용자지정 작업이 거절됩니다.' }) : null,
         slots.support.available && slots.draft ? jsx('div', { id: 'task-slot-cards', style: styles.roleGrid, children: taskSlots().map(slotCard) }) : null,
-        spareReady && TASK_SLOTS.some(slot => nativeDraftSlotPolicy(draft)[slot.id].mode === 'custom') ? jsx('p', { id: 'slot-spare-cost-note', role: 'note', style: styles.warning, children: `예비 모델을 저장하면 선택한 ${selected.length}개 프로필에서 필요할 때 그 모델로 이어서 실행합니다. 제공자의 요금제에 따라 사용량이나 비용이 늘 수 있습니다.` }) : null
+        spareReady && (TASK_SLOTS.some(slot => nativeDraftSlotPolicy(draft)[slot.id].mode === 'custom') ||
+          (customSpareReady && Object.values(nativeDraftCustomSlotPolicy(draft)).some(entry => entry?.mode === 'custom'))) ? jsx('p', { id: 'slot-spare-cost-note', role: 'note', style: styles.warning, children: `예비 모델을 저장하면 선택한 ${selected.length}개 프로필에서 필요할 때 그 모델로 이어서 실행합니다. 제공자의 요금제에 따라 사용량이나 비용이 늘 수 있습니다.` }) : null
       ] }) : null,
 
       otherWarnings.length ? jsx('p', { style: styles.warning, children: '이 설정을 변경할 수 있는지 확인이 필요합니다. 설치 상태를 확인한 뒤 다시 불러오세요.' }) : null,
@@ -3364,19 +3636,23 @@ export function customSlotChangeLines(before, after, changes) {
   }
   return lines
 }
-function CustomSlotsSection({ status, rest, disabled, onApplied }) {
+function CustomSlotsSection({ status, rest, disabled, onApplied, onDirtyChange }) {
   const stored = customSlotDefinitions(status)
   const [draft, setDraft] = useState(null)
   const [preview, setPreview] = useState(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
-  // A draft belongs to the definitions it was started from: a reload that changes them drops it.
+  const hasEdits = draft !== null && !sameValue(draft.map(({ fresh, ...item }) => item), stored)
+  useEffect(() => { onDirtyChange?.(hasEdits) }, [hasEdits])
+  // A new revision invalidates a plan, not the user's unsaved definition inputs.
   const storedKey = JSON.stringify([status?.revision ?? null, stored])
   const startedFrom = useRef(storedKey)
   useEffect(() => {
     if (startedFrom.current === storedKey) return
     startedFrom.current = storedKey
-    setDraft(null); setPreview(null)
+    if (!hasEdits) setDraft(null)
+    else setMessage('저장 기준이 바뀌어 이전 미리보기를 취소했습니다. 슬롯 정의 초안은 유지했습니다.')
+    setPreview(null)
   }, [storedKey])
   const capabilities = status?.slot_capabilities
   if (capabilities?.custom_slots_supported !== true) return null
@@ -3394,10 +3670,11 @@ function CustomSlotsSection({ status, rest, disabled, onApplied }) {
   const changed = editing && !sameValue(plain(draft), stored)
   const error = editing ? customSlotDraftError(plain(draft)) : ''
   const locked = disabled || busy || Boolean(preview)
-  const edit = (index, field, value) => { setPreview(null); setMessage(''); setDraft(current => (current ?? stored).map((item, at) => at === index ? { ...item, [field]: value } : item)) }
-  const add = () => { setPreview(null); setMessage(''); setDraft(current => [...(current ?? stored), { id: 'custom:', label: '', description: '', fresh: true }]) }
-  const remove = index => { setPreview(null); setMessage(''); setDraft(current => (current ?? stored).filter((_, at) => at !== index)) }
-  const reset = () => { setDraft(null); setPreview(null); setMessage('') }
+  const keepDraft = next => { onDirtyChange?.(true); setDraft(next) }
+  const edit = (index, field, value) => { setPreview(null); setMessage(''); keepDraft(current => (current ?? stored).map((item, at) => at === index ? { ...item, [field]: value } : item)) }
+  const add = () => { setPreview(null); setMessage(''); keepDraft(current => [...(current ?? stored), { id: 'custom:', label: '', description: '', fresh: true }]) }
+  const remove = index => { setPreview(null); setMessage(''); keepDraft(current => (current ?? stored).filter((_, at) => at !== index)) }
+  const reset = () => { onDirtyChange?.(false); setDraft(null); setPreview(null); setMessage('') }
   const check = async () => {
     if (error || !changed) return
     setBusy(true); setMessage('')
@@ -3441,7 +3718,7 @@ function CustomSlotsSection({ status, rest, disabled, onApplied }) {
       jsx(Button, { id: `custom-slot-${index}-remove`, size: 'sm', variant: 'secondary', style: { alignSelf: 'flex-start' }, disabled: locked, onClick: () => remove(index), children: '이 슬롯 삭제' })
     ] }, `${index}`)
   }
-  return section('사용자지정 슬롯', `3D 작업, 영상 편집, 한국어 글쓰기처럼 특정 작업에 맞는 슬롯을 ${CUSTOM_SLOT_LIMIT}개까지 만듭니다. 슬롯 정의는 모든 프로필이 함께 쓰고, 모델은 위 작업 슬롯 카드에서, 실행 시간 제한은 아래 시간 제한 섹션에서 프로필마다 정합니다. 예비 모델은 지원하지 않습니다.`, jsxs('div', { id: 'custom-slots', style: { display: 'flex', flexDirection: 'column', gap: '0.9rem' }, children: [
+  return section('사용자지정 슬롯', `3D 작업, 영상 편집, 한국어 글쓰기처럼 특정 작업에 맞는 슬롯을 ${CUSTOM_SLOT_LIMIT}개까지 만듭니다. 슬롯 정의는 모든 프로필이 함께 쓰고, 모델은 위 작업 슬롯 카드에서, 실행 시간 제한은 아래 시간 제한 섹션에서 프로필마다 정합니다. 예비 모델은 호환되는 프로필에서 위 작업 슬롯 카드로 편집하고 모델·예비 설정 저장 버튼으로 함께 저장합니다.`, jsxs('div', { id: 'custom-slots', style: { display: 'flex', flexDirection: 'column', gap: '0.9rem' }, children: [
     blocking.length ? jsx('p', { id: 'custom-slots-blocked', role: 'note', style: styles.warning, children: `다음 프로필의 플러그인을 먼저 업데이트해야 사용자지정 슬롯을 저장할 수 있습니다: ${blocking.join(', ')}. 모든 슬롯을 지우는 저장은 지금도 할 수 있습니다.` }) : null,
     list.length ? jsx('div', { style: { display: 'flex', flexDirection: 'column', gap: '0.75rem' }, children: list.map(row) }) : jsx('p', { style: styles.hint, children: '아직 만든 사용자지정 슬롯이 없습니다.' }),
     jsxs('div', { style: styles.actions, children: [
@@ -3614,11 +3891,14 @@ function RouterPage({ ctx: pluginContext }) {
   const refreshPendingRef = useRef(false)
   // Which parts of the page hold unsaved edits, as of the latest render (read when a save starts).
   const dirtyPartsRef = useRef({})
+  const definitionDirtyRef = useRef(false)
+  const noteDefinitionDirty = dirty => { definitionDirtyRef.current = dirty; dirtyPartsRef.current.definitions = dirty }
   const editViewRef = useRef(null)
   const needsReloadRef = useRef(false)
   const applyScopeRef = useRef(null)
   const applyPhaseRef = useRef(null)
   const selectedProfileRef = useRef(null)
+  const selectedTargetsRef = useRef([])
   const timeoutTargetsManualRef = useRef(false)
   selectedProfileRef.current = selectedProfile
   const beginProfilePreparation = (readOnly = false) => {
@@ -3648,6 +3928,7 @@ function RouterPage({ ctx: pluginContext }) {
   setCustomTaskSlots(statusQuery.data)
   const profiles = Array.isArray(statusQuery.data?.profiles) ? statusQuery.data.profiles : []
   const statusDataRef = useRef(statusQuery.data)
+  const draftAuthorityRef = useRef(null)
   statusDataRef.current = statusQuery.data
   const revisionChanged = draftRevision !== null && statusQuery.data?.revision !== draftRevision
   // The service takes the partial forms: each section sends only its changed values.
@@ -3757,6 +4038,7 @@ function RouterPage({ ctx: pluginContext }) {
     if (!row) return
     const nextDraft = copyProfileDraft(row)
     setSelectedProfile(row.name)
+    draftAuthorityRef.current = saveAuthority(statusQuery.data)
     setDraftRevision(statusQuery.data.revision)
     setDraft(nextDraft)
     setNativeDelegationDraft(copyNativeDelegationDraft(row.native_delegation))
@@ -3828,6 +4110,7 @@ function RouterPage({ ctx: pluginContext }) {
   const nativeFallbackError = nativeFallbackDraft ? nativeFallbackValidation(nativeFallbackDraft) : '이 프로필의 대화 예비 모델 설정을 확인할 수 없습니다.'
   // One target list for the whole model section: role models, slot models, delegation method and spare models.
   const selectedTargets = reconcileModelTargets(modelTargets, profileNames)
+  selectedTargetsRef.current = selectedTargets
   const missingModelTargets = vanishedFrom(modelTargets, nativeTargetsManualRef.current)
   const slotInfo = slotSupport(statusQuery.data, currentRow)
   // Write intent is the draft against the baseline frozen when the profile was loaded. Live status
@@ -3947,11 +4230,16 @@ function RouterPage({ ctx: pluginContext }) {
     fallbackDrafts.native, fallbackBaselines.native, applyPending, needsReload])
   const nativeSectionEditable = Boolean(nativeDelegationDraft && currentRow?.native_delegation?.editable === true)
   const nativeSlotCopy = Boolean(nativeSectionEditable && nativeModelMode(nativeDelegationDraft.backend) && nativeSlotDraftReady(nativeDelegationDraft, currentRow.native_delegation))
+  // Custom-slot spares are additive. The editor appears only for the loaded profile and only when
+  // its installed plugin advertises the v3 reader/writer; the save targets every selected profile.
+  const customSpareReady = Boolean(nativeSectionEditable && nativeModelMode(nativeDelegationDraft.backend) &&
+    currentRow?.native_delegation?.custom_slot_policy_supported === true &&
+    statusQuery.data?.slot_capabilities?.custom_slot_policy_schema === 1 &&
+    selectedTargets.length > 0)
   const nativeTargetReasons = Object.fromEntries(profiles.map(row => [row.name, nativeSectionEditable ? nativeDelegationTargetReason(row, nativeDelegationDraft.backend, nativeSlotCopy, selectedProfile) : '']))
   // A profile that cannot take the delegation method or spare models still receives the model values.
   const nativeWriteTargets = nativeSectionEditable ? selectedTargets.filter(name => !nativeTargetReasons[name]) : []
   // The model section saves the method and spare models only; profile access is its own section.
-  const nativeDraftChanged = nativeSectionEditable && nativeDelegationDraftChanged(nativeDelegationDraft, frozenNativeDto, 'native')
   // A stored method the page no longer offers (Hermes 'default' or an advanced value) is never copied.
   const nativeBackendCopyable = Boolean(nativeDelegationDraft && nativeBackendSelectable(nativeDelegationDraft.backend))
   // A partial save (no copy-all) has something to send only when the method was edited or a spare model
@@ -3959,24 +4247,39 @@ function RouterPage({ ctx: pluginContext }) {
   // method and switched away from stays a dirty draft (it blocks only the automatic reload), as before.
   const frozenNativeDraft = frozenNativeDto ? copyNativeDelegationDraft(frozenNativeDto) : null
   const nativeVisibleSpareKey = nativeDelegationDraft ? nativeSlotPolicyKey(nativeDelegationDraft.backend) : null
-  const nativeDeltaSendable = Boolean(nativeDelegationDraft && frozenNativeDraft && (nativeDelegationDraft.backend !== frozenNativeDraft.backend ||
-    (nativeSlotCopy && TASK_SLOTS.some(slot => !sameValue(nativeDelegationDraft[nativeVisibleSpareKey]?.[slot.id] ?? null, frozenNativeDraft[nativeVisibleSpareKey]?.[slot.id] ?? null)))))
+  // Intent lives in the draft, not in the current list of cards. A deleted definition
+  // cannot silently erase an edit or authorize a later slot that reuses its ID.
+  const customEdits = nativeDelegationDraft?.customEdits || {}
+  const pendingCustom = Object.values(customEdits)
+  const customPending = pendingCustom.length > 0
+  const definitions = customSlotDefinitions(statusQuery.data)
+  const changedDefinition = edit => !sameValue(edit.definition, definitions.find(slot => slot.id === edit.id) || null)
+  useEffect(() => {
+    if (!pendingCustom.some(edit => !edit.invalid && changedDefinition(edit))) return
+    setNativeDelegationDraft(current => current && ({ ...current, customEdits: Object.fromEntries(
+      Object.entries(current.customEdits || {}).map(([k, edit]) => [k, changedDefinition(edit) ? { ...edit, invalid: true } : edit])) }))
+  }, [nativeDelegationDraft, statusQuery.data])
+  const nativeModelDraft = stripCustomSpares(nativeDelegationDraft, frozenNativeDraft)
+  const nativeModelDeltaSendable = Boolean(nativeModelDraft && frozenNativeDraft && (nativeModelDraft.backend !== frozenNativeDraft.backend ||
+    (nativeSlotCopy && TASK_SLOTS.some(slot => !sameValue(nativeModelDraft[nativeVisibleSpareKey]?.[slot.id] ?? null, frozenNativeDraft[nativeVisibleSpareKey]?.[slot.id] ?? null)))))
+  const nativeModelDraftChanged = nativeSectionEditable && nativeDelegationDraftChanged(nativeModelDraft, frozenNativeDto, 'native')
   // What counts as a pending method/spare change: in a partial save only what it can send.
   // Only while the section is editable, like nativeDraftChanged: a read-only section never blocks the save.
-  const nativeChangePending = partialSave && !modelCopyAll ? nativeSectionEditable && nativeDeltaSendable : nativeDraftChanged
+  const nativeChangePending = partialSave && !modelCopyAll ? nativeSectionEditable && nativeModelDeltaSendable : nativeModelDraftChanged
   const nativeWriteNeeded = nativeSectionEditable && nativeBackendCopyable && !revisionChanged && nativeWriteTargets.length > 0 &&
     (modelCopyAll || nativeChangePending)
   let nativeDelegationError = ''
   let nativeBatchBody = null
   // Per target, why a partial save leaves its slot spare models as stored (another method, unreadable block).
   let nativeSpareSkips = {}
-  const nativeOptions = { partial: partialSave, copyAll: modelCopyAll }
+  const nativeOptions = { partial: partialSave, copyAll: modelCopyAll, activeProfile,
+    builtinV3Batch: statusQuery.data?.slot_capabilities?.builtin_v3_batch_schema === 1 }
   if (nativeChangePending && selectedTargets.includes(selectedProfile) && nativeTargetReasons[selectedProfile]) {
     // The loaded profile's own change must never be dropped silently.
     nativeDelegationError = `${selectedProfile}: ${nativeTargetReasons[selectedProfile]}`
   } else if (nativeWriteNeeded) {
     try {
-      const plan = planNativeDelegationBatch(draftRevision, selectedProfile, nativeWriteTargets, nativeDelegationDraft, nativeDelegationBaselines, profiles, 'native', nativeOptions)
+      const plan = planNativeDelegationBatch(draftRevision, selectedProfile, nativeWriteTargets, nativeModelDraft, nativeDelegationBaselines, profiles, 'native', nativeOptions)
       // An empty partial plan (nothing visible was edited) sends nothing for the method part.
       nativeBatchBody = plan.body.updates.length ? plan.body : null
       nativeSpareSkips = plan.skipped
@@ -4061,7 +4364,7 @@ function RouterPage({ ctx: pluginContext }) {
   // each receiving target) before the first write.
   const auxiliaryIssue = auxiliaryWriteNeeded ? auxiliaryFallbackUpdates(auxiliaryWrite, profiles, auxiliaryModelProjection).errors.join(' ') : ''
   const auxiliarySaveError = AUXILIARY_TASKS.map(task => auxiliary[task.id].saveError).filter(Boolean).join(' ') || auxiliaryIssue
-  const sectionWriteNeeded = modelWriteNeeded || routingCopyPending || nativeWriteNeeded || nativeFallbackWriteNeeded || auxiliaryWriteNeeded
+  const sectionWriteNeeded = customPending || modelWriteNeeded || routingCopyPending || nativeWriteNeeded || nativeFallbackWriteNeeded || auxiliaryWriteNeeded
   // The profile delegation section: editable only while the loaded profile's stored method uses
   // profiles. It saves to its own targets, each keeping its stored method and spare models.
   const profileSectionEditable = Boolean(nativeSectionEditable && nativeProfileMode(currentRow?.native_delegation?.backend))
@@ -4107,7 +4410,12 @@ function RouterPage({ ctx: pluginContext }) {
   // while a section was editable stays unsaved after a refresh makes it read-only.
   const frozenNative = copyNativeDelegationDraft(nativeDelegationBaselines[selectedProfile])
   const differs = (value, loaded) => !sameValue(value ?? null, loaded ?? null)
-  const nativeFieldDirty = key => Boolean(nativeDelegationDraft && frozenNative && differs(nativeDelegationDraft[key], frozenNative[key]))
+  const nativeFieldDirty = key => {
+    if (key === 'customSlotPolicy' || key === 'autoCustomSlotPolicy') {
+      return pendingCustom.some(edit => nativeCustomSlotPolicyKey(edit.backend) === key)
+    }
+    return Boolean(nativeDelegationDraft && frozenNative && differs(nativeDelegationDraft[key], frozenNative[key]))
+  }
   const draftRoutes = nativeDelegationDraft?.profile_routes || null
   const frozenRoutes = frozenNative?.profile_routes || null
   const frozenReenable = reenableTicks
@@ -4124,6 +4432,8 @@ function RouterPage({ ctx: pluginContext }) {
     // ...and of the conversation spare models to the targets that can take them.
     'copy.fallback': Boolean(nativeFallbackCopy && nativeFallbackWriteTargets.length),
     'native.backend': nativeFieldDirty('backend'), 'native.slotPolicy': nativeFieldDirty('slotPolicy'), 'native.autoSlotPolicy': nativeFieldDirty('autoSlotPolicy'),
+    'native.customSlotPolicy': nativeFieldDirty('customSlotPolicy'), 'native.autoCustomSlotPolicy': nativeFieldDirty('autoCustomSlotPolicy'),
+    definitions: definitionDirtyRef.current,
     'profiles.list': Boolean(draftRoutes && frozenRoutes && differs(draftRoutes.profiles, frozenRoutes.profiles)),
     'profiles.default': Boolean(draftRoutes && frozenRoutes && differs(draftRoutes.default, frozenRoutes.default)),
     // The profile delegation section's own ‘현재 설정 전체 복사’.
@@ -4140,33 +4450,50 @@ function RouterPage({ ctx: pluginContext }) {
     // What a partial save must carry to count as saved: the edited slots and the changed time limits.
     editedSlots: [...editedSlots], timeoutFields: changedTimeoutFields(draft?.timeouts, timeoutBaseline),
     native: nativeDelegationDraft ? { backend: nativeDelegationDraft.backend, slotPolicy: nativeDelegationDraft.slotPolicy ?? null,
-      autoSlotPolicy: nativeDelegationDraft.autoSlotPolicy ?? null, profile_routes: nativeDelegationDraft.profile_routes,
+      autoSlotPolicy: nativeDelegationDraft.autoSlotPolicy ?? null, customSlotPolicy: nativeDelegationDraft.customSlotPolicy ?? null,
+      autoCustomSlotPolicy: nativeDelegationDraft.autoCustomSlotPolicy ?? null, profile_routes: nativeDelegationDraft.profile_routes,
       descriptionEdits: nativeDelegationDraft.descriptionEdits || {}, frozenRoutes: frozenRoutes,
-      editedSpares: nativeSpareKey && frozenNative ? TASK_SLOTS.map(slot => slot.id).filter(id => differs(nativeDelegationDraft[nativeSpareKey]?.[id], frozenNative[nativeSpareKey]?.[id])) : [] } : null,
+      spareRemovals: nativeDelegationDraft.spareRemovals || {}, customEdits: nativeDelegationDraft.customEdits || {}, baselines: nativeDelegationBaselines,
+      editedSpares: nativeSpareKey && frozenNative ? [
+        ...TASK_SLOTS.map(slot => slot.id).filter(id => differs(nativeDelegationDraft[nativeSpareKey]?.[id], frozenNative[nativeSpareKey]?.[id])),
+        ...pendingCustom.filter(edit => edit.backend === nativeDelegationDraft.backend).map(edit => edit.id)
+      ] : [] } : null,
     nativeFallback: fallbackValueForScope('native', nativeFallbackDraft),
     auxiliary: Object.fromEntries(AUXILIARY_TASKS.map(task => [task.id, auxiliaryFallbackValue(auxiliaryDrafts[task.id])])), reenable: frozenReenable }
   const noTargetError = (modelDraftChanged || slotDraftChanged || nativeChangePending || nativeFallbackDraftChanged || auxiliaryChanged) && !selectedTargets.length ? '‘모델’ 섹션의 적용 대상이 0개입니다. 적용할 프로필을 하나 이상 선택하세요.' : ''
   // A changed delegation method or spare model that no selected profile can take is never dropped silently.
   const noNativeTargetError = nativeChangePending && selectedTargets.length && !nativeWriteTargets.length
     ? '바꾼 ‘맡기는 방식·예비 모델’을 받을 수 있는 프로필이 적용 대상에 없습니다. 받을 수 있는 프로필을 선택하거나 그 변경을 되돌리세요.' : ''
-  const sectionSaveError = (missingModelTargets.length && (sectionWriteNeeded || routingTargetEdited) ? vanishedMessage(missingModelTargets) : '') ||
+  const customIntent = customPending ? { edits: pendingCustom, origin: selectedProfile, backend: nativeDelegationDraft.backend,
+    targets: selectedTargets, baseIdentity: draftAuthorityRef.current?.baseIdentity, editAuthority: draftAuthorityRef.current, baselines: nativeDelegationBaselines } : null
+  let customError = ''
+  if (customPending) {
+    try { prepareCustomStep(customIntent, statusQuery.data, draftRevision, customIntent.editAuthority?.storeSha) }
+    catch (error) { customError = error.message }
+  }
+  const allowCleanModelTargetEdit = Boolean(needsReload && applyOutcome?.kind === 'success')
+  const authorityError = sectionWriteNeeded && draftAuthorityRef.current?.unifiedSaveSchema === 1 &&
+    !sameValue(draftAuthorityRef.current, saveAuthority(statusQuery.data))
+    ? '편집을 시작한 설치 또는 저장소 기준이 바뀌었습니다. 상태를 새로고침하고 변경 내용을 다시 확인하세요.' : ''
+  const sectionSaveError = authorityError || (missingModelTargets.length && (sectionWriteNeeded || routingTargetEdited) ? vanishedMessage(missingModelTargets) : '') ||
     ((modelWriteNeeded || routingCopyPending) ? storeDriftError : '') || (modelWriteNeeded ? modelDriftError || modelRoleError : '') || nativeDelegationError || (routingCopyPending ? routingTargetError : '') || noTargetError || noNativeTargetError ||
-    nativeFallbackSaveError || auxiliarySaveError ||
-    (nativeWriteNeeded && !nativeStorageAvailable ? '저장 준비를 확인할 수 없습니다. 플러그인을 다시 열어 주세요.' : '')
+    nativeFallbackSaveError || auxiliarySaveError || customError ||
+    ((nativeWriteNeeded || customPending) && !nativeStorageAvailable ? '저장 준비를 확인할 수 없습니다. 플러그인을 다시 열어 주세요.' : '')
   const customSlotCount = draft?.slots ? taskSlots().filter(slot => draft.slots[slot.id]?.follow === 'custom').length : 0
-  const spareSlotCount = nativeSlotCopy ? TASK_SLOTS.filter(slot => nativeDraftSlotPolicy(nativeDelegationDraft)[slot.id].mode === 'custom').length : 0
+  const spareSlotCount = nativeSlotCopy ? TASK_SLOTS.filter(slot => nativeDraftSlotPolicy(nativeModelDraft)[slot.id].mode === 'custom').length : 0
   // What the method part of a partial save sends: the method only when edited, the edited slots' spares.
   const nativeDelta = partialSave && !modelCopyAll
   const nativeMethodSent = !nativeDelta || nativeFieldDirty('backend')
-  const nativeEditedSpares = editViewRef.current?.native?.editedSpares || []
+  const nativeEditedSpares = (editViewRef.current?.native?.editedSpares || []).filter(id => !taskSlots().find(slot => slot.id === id)?.custom)
   const sectionSaveSummary = [
+    customPending ? `사용자지정 예비 모델(${pendingCustom.map(edit => edit.id).join(', ')})` : null,
     modelWriteNeeded ? (modelSettings ? `대화 모델(${requestedRoles.map(role => ROLES.find(item => item.id === role)?.label || role).join('·')})` : '대화 모델') : null,
     routingCopyPending ? (partialSave && !slotCopyAll ? `작업 슬롯 모델(바뀐 슬롯만: ${slotLabels(slotSendIds)})` : `작업 슬롯 모델(직접 지정 ${customSlotCount}개)`) : null,
     nativeFallbackWriteNeeded ? `대화 예비 모델: ${nativeFallbackDraft.enabled ? `${nativeFallbackDraft.chain.length}개 사용` : '사용 안 함'}` : null,
     ...AUXILIARY_TASKS.map(task => auxiliary[task.id].writeNeeded ? `${task.label} 예비 모델: ${auxiliary[task.id].value.length ? `${auxiliary[task.id].value.length}개 사용` : '사용 안 함'}` : null),
     nativeWriteNeeded && !nativeDelta ? `맡기는 방식: ${nativeBackendLabel(nativeDelegationDraft.backend)}${nativeSlotCopy ? ` · 예비 모델을 둔 슬롯 ${spareSlotCount}개` : ''}` : null,
     nativeWriteNeeded && nativeDelta && nativeMethodSent ? `맡기는 방식: ${nativeBackendLabel(nativeDelegationDraft.backend)}` : null,
-    nativeWriteNeeded && nativeDelta && nativeSlotCopy && nativeEditedSpares.length ? `슬롯 예비 모델(바뀐 슬롯만: ${slotLabels(nativeEditedSpares)})` : null
+    nativeWriteNeeded && nativeDelta && nativeSlotCopy && nativeEditedSpares.length ? `슬롯 예비 모델(바뀐 슬롯만: ${slotSaveLabels(nativeEditedSpares)})` : null
   ].filter(Boolean).join(' · ') || '바뀐 내용이 없어 저장할 것이 없습니다. 값을 고치면 바뀐 값만 저장합니다. 불러온 프로필의 현재 설정 전체를 다른 프로필에 복사하려면 ‘현재 설정 전체 복사’를 선택하세요.'
   const nativeSkippedTargets = nativeChangePending || (nativeSectionEditable && nativeBackendCopyable && modelCopyAll) ? selectedTargets.filter(name => nativeTargetReasons[name]) : []
   // What this save writes to each target, read from the very bodies the save sends (built with the
@@ -4185,11 +4512,12 @@ function RouterPage({ ctx: pluginContext }) {
       item.models ? '대화 모델' : '',
       Array.isArray(item.slots) ? (item.slots.length ? `작업 슬롯 모델(${slotLabels(item.slots)})` : '') : item.slots ? '작업 슬롯 모델' : '',
       item.method ? `맡기는 방식(${nativeBackendLabel(item.method)})` : '',
-      Array.isArray(item.slotSpares) ? `슬롯 예비 모델(${slotLabels(item.slotSpares)})` : item.slotSpares ? '슬롯 예비 모델' : '',
+      Array.isArray(item.slotSpares) ? `슬롯 예비 모델(${slotSaveLabels(item.slotSpares)})` : item.slotSpares ? '슬롯 예비 모델' : '',
       item.conversationSpares ? `대화 예비 모델(${item.conversationSpares.enabled ? `${item.conversationSpares.chain.length}개 사용` : '사용 안 함'})` : '',
       ...AUXILIARY_TASKS.map(task => Array.isArray(item.auxiliarySpares?.[task.id])
         ? `${task.label} 예비 모델(${item.auxiliarySpares[task.id].length ? `${item.auxiliarySpares[task.id].length}개 사용` : '사용 안 함'})` : '')
     ].filter(Boolean) : []
+    if (customPending && selectedTargets.includes(name)) parts.push(`사용자지정 예비 모델(${pendingCustom.map(edit => edit.id).join(', ')})`)
     const kept = [
       nativeSkippedTargets.includes(name) ? `맡기는 방식·슬롯 예비 모델은 그대로 둠(${nativeTargetReasons[name]})` : '',
       !nativeSkippedTargets.includes(name) && nativeSpareSkips[name] ? `슬롯 예비 모델은 그대로 둠(${nativeSpareSkips[name]})` : '',
@@ -4267,6 +4595,7 @@ function RouterPage({ ctx: pluginContext }) {
     const timeoutDraft = timeoutDraftFromSettings(loadedBaseline.timeouts)
     if (timeoutDraft) nextDraft.timeouts = timeoutDraft
     else delete nextDraft.timeouts
+    draftAuthorityRef.current = saveAuthority(statusQuery.data)
     setSelectedProfile(name)
     setDraft(nextDraft)
     setNativeDelegationDraft(copyNativeDelegationDraft(nativeDelegationBaselines[name] || row.native_delegation))
@@ -4292,7 +4621,7 @@ function RouterPage({ ctx: pluginContext }) {
   }
 
   const setSectionTargets = next => {
-    if (renderGeneration !== generationRef.current || setupPendingRef.current || profilePreparationLocked() || applyPendingRef.current || needsReloadRef.current) return
+    if (renderGeneration !== generationRef.current || setupPendingRef.current || profilePreparationLocked() || applyPendingRef.current || (needsReloadRef.current && !allowCleanModelTargetEdit)) return
     invalidatePlan()
     nativeTargetsManualRef.current = true
     setModelTargets(next)
@@ -4379,6 +4708,35 @@ function RouterPage({ ctx: pluginContext }) {
   }
   const updateSlotRoute = (slot, field, value) => updateDraft(current => current.slots?.[slot]?.follow === 'custom'
     ? { ...current, slots: { ...current.slots, [slot]: { follow: 'custom', custom: { ...(current.slots[slot].custom || {}), [field]: value } } } } : current)
+
+  // Swap a slot's current main route with its first spare. The promoted spare becomes the slot's
+  // custom route; the old main route becomes spare #1, and the rest of the chain keeps its order.
+  // The old main's reasoning is kept on the promoted route because spare entries carry no reasoning.
+  const swapSlotWithFirstSpare = slot => {
+    if (!nativeDelegationDraft || setupPendingRef.current || profilePreparationLocked() || applyPendingRef.current ||
+      needsReloadRef.current || !editFromThisRender()) return
+    const declaration = draft?.slots?.[slot]
+    const oldRoute = slotResolvedRoute(declaration, draft?.models)
+    const policy = nativeDelegationDraft[nativeSlotPolicyKey(nativeDelegationDraft.backend)]?.[slot]
+    const spare = policy?.mode === 'custom' ? policy.chain?.[0] : null
+    const reasoning = typeof oldRoute?.reasoning === 'string' ? oldRoute.reasoning : ''
+    if (!oldRoute?.provider || !oldRoute?.model || !spare?.provider || !spare?.model || !reasoning.trim()) return
+    if (String(oldRoute.provider).trim().toLowerCase() === String(spare.provider).trim().toLowerCase() &&
+      String(oldRoute.model).trim().toLowerCase() === String(spare.model).trim().toLowerCase()) return
+    invalidatePlanForEdit()
+    setDraft(current => current?.slots?.[slot] ? {
+      ...current,
+      slots: { ...current.slots, [slot]: { follow: 'custom', custom: { provider: spare.provider, model: spare.model, reasoning } } }
+    } : current)
+    setNativeDelegationDraft(current => {
+      if (!current) return current
+      const key = nativeSlotPolicyKey(current.backend)
+      const row = current[key]?.[slot]
+      if (row?.mode !== 'custom' || !Array.isArray(row.chain) || !row.chain.length) return current
+      return { ...current, [key]: { ...current[key], [slot]: { ...row, chain: row.chain.map((item, index) => index === 0
+        ? { provider: oldRoute.provider, model: oldRoute.model } : item) } } }
+    })
+  }
 
   const updateAuxiliaryDraft = (task, updater) => {
     if (setupPendingRef.current || profilePreparationLocked() || applyPendingRef.current || needsReloadRef.current || !editFromThisRender()) return
@@ -4484,7 +4842,7 @@ function RouterPage({ ctx: pluginContext }) {
   // `followUps` are further transactions of one save, in order ({ operation, label, prepare(revision),
   // prevalidate }); `firstLabel` names the first one. Each later step is planned only after the step
   // before it applied, at the store revision that apply reported, and is never retried.
-  const runSave = async ({ operation, scope = null, snapshot, prepare, beforeApply = null, nativeWrite = false, followUps = [], firstLabel = '' }) => {
+  const runSave = async ({ operation, scope = null, snapshot, prepare, beforeApply = null, nativeWrite = false, followUps = [], firstLabel = '', custom = false, checkpoint = undefined, intent = null }) => {
     if (!snapshot || setupPendingRef.current || profilePreparationLocked() || readNativeSaveFence(pluginContext.storage, scopeKey, statusDataRef.current?.readiness_context?.base_identity) || applyPendingRef.current || needsReloadRef.current) return
     const token = ++generationRef.current
     applyPendingRef.current = true
@@ -4502,8 +4860,38 @@ function RouterPage({ ctx: pluginContext }) {
     const viewAtStart = editViewRef.current
     const sent = []
     let nativeFenceRecord = null
+    const compareCustom = (data, revision, sha, readback = false) => {
+      if (!isSaveCurrent(snapshot, token) || statusDataRef.current?.readiness_context?.base_identity !== intent.baseIdentity) throw new Error('연결 또는 프로필이 바뀌었습니다.')
+      if (!sameValue(intent.targets, selectedTargetsRef.current)) throw new Error(`적용 대상이 바뀌었습니다: ${intent.targets.join(', ')}. 대상을 다시 확인하세요.`)
+      return prepareCustomStep(intent, data, revision, sha, readback)
+    }
+    const freshCustom = async (revision, sha, readback = false) => compareCustom(await ctx.rest('/status'), revision, sha, readback)
+    const assertFence = () => {
+      const prior = readNativeSaveFence(pluginContext.storage, snapshot.scopeKey, snapshot.nativeBaseIdentity)
+      if (nativeFenceRecord ? !sameValue(prior, { ...nativeFenceRecord, state: 'settled' }) : prior !== null) throw new Error('이전 저장 결과를 먼저 확인하세요.')
+    }
+    const beginFence = (id, targets) => {
+      assertFence()
+      if (nativeFenceRecord && !sameValue(nativeFenceRecord.targets, targets)) throw new Error('이전 저장의 적용 대상이 다릅니다.')
+      const record = { id, scopeKey: snapshot.scopeKey, baseIdentity: snapshot.nativeBaseIdentity, targets: [...targets], state: 'pending' }
+      if (!writeNativeSaveFence(pluginContext.storage, snapshot.scopeKey, record, nativeFenceRecord?.id ?? null)) throw new Error('저장 진행 상태를 기록할 수 없습니다.')
+      nativeFenceRecord = record
+    }
+    const ownPendingFence = () => nativeFenceRecord && sameValue(readNativeSaveFence(pluginContext.storage, snapshot.scopeKey), nativeFenceRecord)
+    const settleFence = receipt => {
+      if (!ownPendingFence()) throw new Error('저장 진행 상태가 바뀌었습니다.')
+      const state = isPartialReceipt(receipt) || ['applied', 'no_change'].includes(receipt?.status) ? 'settled' : 'unknown'
+      if (!writeNativeSaveFence(pluginContext.storage, snapshot.scopeKey, { ...nativeFenceRecord, state }, nativeFenceRecord.id)) throw new Error('저장 진행 상태를 확인할 수 없습니다.')
+    }
+    const checkpointAfter = (revision, op, receipt, id) => {
+      if (checkpoint === undefined) return
+      if (receipt?.plan_id !== id || !validStoreSha(receipt.store_sha256) || !Number.isInteger(receipt.revision) ||
+          ![revision, revision + 1].includes(receipt.revision) ||
+          ((op === '/delegation-preview' || receipt.status === 'no_change' || receipt.revision === revision) && (receipt.revision !== revision || receipt.store_sha256 !== checkpoint))) throw new Error('저장 영수증의 리비전·해시를 확인할 수 없습니다.')
+      checkpoint = receipt.store_sha256
+    }
     const followLabels = followUps.map(step => `‘${step.label}’`).join(', ')
-    const skippedNote = followUps.length ? `${followLabels} 저장은 시작하지 않았습니다. 새로고침하면 저장하지 않은 편집은 사라지므로 다시 입력해 저장하세요.` : ''
+    const skippedNote = followUps.length ? `‘${firstLabel}’ 적용 결과를 확인하세요. ${followLabels} 저장은 시작하지 않았습니다. 새로고침하면 저장하지 않은 편집은 사라지므로 다시 입력해 저장하세요.` : ''
     // A store or spare-model apply reports the store revision it left; the delegation method does not move it.
     const revisionAfter = (current, op, receipt) => ['/preview', '/fallback-preview'].includes(op) && Number.isInteger(receipt?.revision) && receipt.revision >= current ? receipt.revision : current
     // Every store body carries the frozen expectations of the profiles and fields it writes. The
@@ -4511,8 +4899,32 @@ function RouterPage({ ctx: pluginContext }) {
     // method) touches none of them, so nothing is advanced.
     const liveNames = (Array.isArray(snapshot.profiles) ? snapshot.profiles : []).map(row => row.name)
     const withExpected = (op, body) => {
+      if (body && checkpoint !== undefined) body = { ...body, expected_store_sha256: checkpoint,
+        expected_base_identity: snapshot.nativeBaseIdentity }
       return ['/preview', '/fallback-preview'].includes(op) && snapshot.pageExpectations && body
         ? { ...body, expected: pageExpectationsFor(op, body, snapshot.pageExpectations, liveNames) } : body
+    }
+    const assertRoot = data => {
+      if (checkpoint !== undefined && ['unifiedSaveSchema', 'builtinBatchSchema', 'customPolicySchema'].some(key => saveAuthority(data)[key] !== snapshot.nativeAuthority?.[key])) throw new Error('편집 때 확인한 저장 기능이 바뀌었습니다. 새로고침 후 다시 확인하세요.')
+      if (checkpoint !== undefined && (!PREPARATION_ID_RE.test(snapshot.nativeBaseIdentity || '') ||
+          data?.readiness_context?.base_identity !== snapshot.nativeBaseIdentity)) throw new Error('연결된 설치가 바뀌었습니다. 저장하지 않은 단계는 중단했습니다. 원래 연결에서 상태를 다시 불러오세요.')
+    }
+    const freshRoot = async (revision = snapshot.revision, expectedDigests = null) => {
+      if (checkpoint === undefined) return
+      assertRoot(statusDataRef.current)
+      const data = await ctx.rest('/status')
+      if (!isSaveCurrent(snapshot, token)) throw new Error('저장 도중 연결 또는 프로필이 바뀌었습니다.')
+      assertRoot(data)
+      if (intent) {
+        const checked = compareCustom(data, revision, checkpoint)
+        if (expectedDigests && !sameValue(checked.digests, expectedDigests)) throw new Error('원본 또는 적용 대상의 설정이 바뀌었습니다.')
+      }
+    }
+    const assertWriteBoundary = pendingNative => {
+      if (!isSaveCurrent(snapshot, token)) throw new Error('저장 도중 연결 또는 프로필이 바뀌었습니다.')
+      if (pendingNative) {
+        if (!ownPendingFence()) throw new Error('저장 진행 기록이 바뀌었습니다. 적용하지 않았습니다.')
+      } else assertFence()
     }
     const noteConflict = error => {
       const conflict = externalChangeFromError(error)
@@ -4520,7 +4932,11 @@ function RouterPage({ ctx: pluginContext }) {
       return conflict
     }
     try {
-      const rawPrepared = prepare(snapshot.revision)
+      if (checkpoint !== undefined && !validStoreSha(checkpoint)) throw new Error('저장소 해시를 확인할 수 없습니다.')
+      if (checkpoint !== undefined) await freshRoot()
+      const originalCustom = custom ? await freshCustom(snapshot.revision, checkpoint)
+        : intent ? compareCustom(statusDataRef.current, snapshot.revision, checkpoint) : null
+      const rawPrepared = custom ? originalCustom : prepare(snapshot.revision)
       const prepared = { ...rawPrepared, body: rawPrepared.errors?.length ? rawPrepared.body : withExpected(operation, rawPrepared.body) }
       if (prepared.errors?.length) throw new Error(prepared.errors.join(' '))
       if (previewBodyTooLarge(prepared.body)) throw new Error(BODY_TOO_LARGE_MESSAGE)
@@ -4542,11 +4958,11 @@ function RouterPage({ ctx: pluginContext }) {
       for (const step of followUps) {
         // Validate the later transactions before the first one writes anything, unless a step
         // depends on what an earlier one writes (then only after that one applied).
-        const checkRaw = step.prepare(snapshot.revision)
+        const checkRaw = step.custom ? originalCustom : step.prepare(snapshot.revision)
         if (checkRaw.errors?.length) throw new Error(checkRaw.errors.join(' '))
         const check = { ...checkRaw, body: withExpected(step.operation, checkRaw.body) }
         if (previewBodyTooLarge(check.body)) throw new Error(BODY_TOO_LARGE_MESSAGE)
-        if (step.prevalidate === false) continue
+        if (step.custom || step.prevalidate === false) continue
         const checked = await ctx.rest(step.operation, { method: 'POST', body: check.body })
         if (!isSaveCurrent(snapshot, token)) return
         if (!checked || typeof checked.plan_id !== 'string' || !Array.isArray(checked.changes)) throw new Error('저장 계획 응답이 올바르지 않습니다. 설정은 변경되지 않았습니다.')
@@ -4572,18 +4988,28 @@ function RouterPage({ ctx: pluginContext }) {
           throw new Error('원본 또는 선택한 프로필의 설정이 바뀌었습니다. 상태를 다시 불러온 뒤 저장하세요.')
         }
         if (!PREPARATION_ID_RE.test(snapshot.nativeBaseIdentity || '')) throw new Error('현재 연결을 확인할 수 없습니다. 상태를 다시 불러오세요.')
-        if (readNativeSaveFence(pluginContext.storage, snapshot.scopeKey, snapshot.nativeBaseIdentity)) throw new Error('이전 저장 결과를 먼저 확인하세요.')
-        nativeFenceRecord = { id: planId, scopeKey: snapshot.scopeKey,
-          baseIdentity: snapshot.nativeBaseIdentity, targets: [...snapshot.nativeTargets], state: 'pending' }
-        if (!writeNativeSaveFence(pluginContext.storage, snapshot.scopeKey, nativeFenceRecord)) throw new Error('저장 진행 상태를 기록할 수 없습니다. 설정은 적용하지 않았습니다.')
+        if (intent) compareCustom(freshStatus, snapshot.revision, checkpoint)
+        beginFence(planId, snapshot.nativeTargets)
+      } else if (custom) {
+        const checked = await freshCustom(snapshot.revision, checkpoint)
+        if (!sameValue(checked.digests, rawPrepared.digests)) throw new Error('원본 또는 적용 대상의 설정이 바뀌었습니다.')
+        beginFence(planId, intent.targets)
+      } else if (intent) {
+        await freshCustom(snapshot.revision, checkpoint)
+        assertFence()
       }
-      applyStarted = true
+      if (checkpoint !== undefined) await freshRoot(snapshot.revision, custom ? rawPrepared.digests : null)
+            assertWriteBoundary(nativeWrite || custom)
+            applyStarted = true
       applyPhaseRef.current = 'apply'
       const receipt = await ctx.rest('/apply', { method: 'POST', body: { plan_id: planId }, timeoutMs: 180000 })
-      // Only a body whose apply was confirmed counts towards the saved edits.
-      if (!isPartialReceipt(receipt) && ['applied', 'no_change'].includes(receipt?.status)) sent.push({ operation, part: snapshot.nativePart || null, body: prepared.body })
-      if (nativeFenceRecord) writeNativeSaveFence(pluginContext.storage, snapshot.scopeKey,
-        { ...nativeFenceRecord, state: isPartialReceipt(receipt) || ['applied', 'no_change'].includes(receipt?.status) ? 'settled' : 'unknown' }, nativeFenceRecord.id)
+      // Only an identified, confirmed apply counts towards dirty coverage.
+      if (!isPartialReceipt(receipt) && ['applied', 'no_change'].includes(receipt?.status)) {
+        checkpointAfter(snapshot.revision, operation, receipt, planId)
+        if (custom) await freshCustom(snapshot.revision, checkpoint, true)
+        sent.push({ operation, part: nativeWrite || custom ? snapshot.nativePart : null, body: prepared.body })
+      }
+      if (nativeFenceRecord) settleFence(receipt)
       if (!isSaveCurrent(snapshot, token)) {
         markApplyUnknown(snapshot, '저장 도중 연결 또는 프로필이 바뀌어 결과를 확인할 수 없습니다. 다시 저장하지 마세요. 원래 연결·프로필로 돌아가 실제 상태를 새로고침하세요.')
         return
@@ -4603,21 +5029,41 @@ function RouterPage({ ctx: pluginContext }) {
         const step = followUps[index]
         let started = false
         try {
-          const nextRaw = step.prepare(revision)
+          if (intent) assertFence()
+          if (checkpoint !== undefined) await freshRoot(revision)
+          const nextRaw = step.custom ? await freshCustom(revision, checkpoint) : step.prepare(revision)
           if (nextRaw.errors?.length) throw new Error(nextRaw.errors.join(' '))
           const next = { ...nextRaw, body: withExpected(step.operation, nextRaw.body) }
           if (previewBodyTooLarge(next.body)) throw new Error(BODY_TOO_LARGE_MESSAGE)
           const plan = await ctx.rest(step.operation, { method: 'POST', body: next.body })
           if (!isSaveCurrent(snapshot, token)) throw new Error('저장 도중 연결 또는 프로필이 바뀌었습니다.')
           if (!plan || typeof plan.plan_id !== 'string' || !Array.isArray(plan.changes)) throw new Error('저장 계획 응답이 올바르지 않습니다.')
-          started = true
+          if (step.custom) {
+            const checked = await freshCustom(revision, checkpoint)
+            if (!sameValue(checked.digests, nextRaw.digests)) throw new Error('원본 또는 적용 대상의 설정이 바뀌었습니다.')
+            beginFence(plan.plan_id, intent.targets)
+          } else if (intent) assertFence()
+          if (checkpoint !== undefined) await freshRoot(revision, step.custom ? nextRaw.digests : null)
+                    assertWriteBoundary(step.custom)
+                    started = true
           const result = await ctx.rest('/apply', { method: 'POST', body: { plan_id: plan.plan_id }, timeoutMs: 180000 })
           if (!isSaveCurrent(snapshot, token)) throw new Error('저장 도중 연결 또는 프로필이 바뀌었습니다.')
-          if (isPartialReceipt(result) || !['applied', 'no_change'].includes(result?.status)) throw new Error(result?.error || '적용 결과를 확인할 수 없습니다.')
-          sent.push({ operation: step.operation, part: null, body: next.body })
+          if (isPartialReceipt(result) || !['applied', 'no_change'].includes(result?.status)) {
+            if (step.custom) settleFence(result)
+            throw new Error(result?.error || (isPartialReceipt(result) ? '일부만 반영된 결과입니다.' : '적용 결과를 확인할 수 없습니다.'))
+          }
+          checkpointAfter(revision, step.operation, result, plan.plan_id)
+          if (step.custom) {
+            await freshCustom(revision, checkpoint, true)
+            settleFence(result)
+          }
+          sent.push({ operation: step.operation, part: step.custom ? 'native' : null, body: next.body })
           done.push({ label: step.label, receipt: result })
           revision = revisionAfter(revision, step.operation, result)
         } catch (error) {
+          if (started && step.custom && ownPendingFence()) {
+            writeNativeSaveFence(pluginContext.storage, snapshot.scopeKey, { ...nativeFenceRecord, state: 'unknown' }, nativeFenceRecord.id)
+          }
           failure = { index, step, started, error }
         }
       }
@@ -4652,7 +5098,7 @@ function RouterPage({ ctx: pluginContext }) {
         if (scope) setSectionErrors(current => ({ ...current, [scope]: message }))
         else setPageError(message)
       } else if (applyStarted) {
-        if (nativeFenceRecord) writeNativeSaveFence(pluginContext.storage, snapshot.scopeKey, { ...nativeFenceRecord, state: 'unknown' }, nativeFenceRecord.id)
+        if (ownPendingFence()) writeNativeSaveFence(pluginContext.storage, snapshot.scopeKey, { ...nativeFenceRecord, state: 'unknown' }, nativeFenceRecord.id)
         markApplyUnknown(snapshot, `${error?.message || '저장 결과를 확인할 수 없습니다. 다시 저장하지 말고 실제 상태를 새로고침하세요.'}${skippedNote ? ` ${skippedNote}` : ''}`)
       } else if (isSaveCurrent(snapshot, token)) {
         const message = `저장되지 않았습니다. ${error?.message || '설정 검증에 실패했습니다.'}`
@@ -4660,7 +5106,7 @@ function RouterPage({ ctx: pluginContext }) {
         else setPageError(message)
       }
     } finally {
-      if (nativeFenceRecord && !applyStarted) writeNativeSaveFence(pluginContext.storage, snapshot.scopeKey, null, nativeFenceRecord.id)
+      if (!applyStarted && ownPendingFence()) writeNativeSaveFence(pluginContext.storage, snapshot.scopeKey, null, nativeFenceRecord.id)
       if (applyStarted && !isSaveCurrent(snapshot, token)) {
         markApplyUnknown(snapshot, '저장 도중 연결 또는 프로필이 바뀌어 결과를 확인할 수 없습니다. 다시 저장하지 마세요. 원래 연결·프로필로 돌아가 실제 상태를 새로고침하세요.')
       }
@@ -4684,11 +5130,7 @@ function RouterPage({ ctx: pluginContext }) {
     setNativeDelegationDraft(current => current ? updater(current) : current)
   }
 
-  // One button for the model section, up to three transactions in this order, each from its own
-  // frozen snapshot: the delegation method and slot spare models ('/delegation-preview', which does
-  // not move the store revision), the role and slot models (a store '/preview'), then the
-  // conversation spare models through the narrow '/fallback-preview' path. The spare models never
-  // travel in an unscoped store plan: its routing pass would write profiles the save does not target.
+  // One click holds runSave's lock across narrow plans; custom consent is issued last.
   const saveModelSection = () => {
     if (renderGeneration !== generationRef.current || revisionChanged || !currentRow || !draft || !statusQuery.data ||
       setupPendingRef.current || profilePreparationLocked() || applyPendingRef.current || needsReloadRef.current || refreshPendingRef.current || !profileBaselines) return
@@ -4697,8 +5139,9 @@ function RouterPage({ ctx: pluginContext }) {
     // Conversation and auxiliary spare models share the narrow '/fallback-preview' step; a chain-only
     // edit sends that step alone (no store plan, no routing pass).
     const fallbackNeeded = nativeFallbackWriteNeeded || auxiliaryWriteNeeded
-    const storeScope = modelWriteNeeded && slotsNeeded ? null : slotsNeeded ? 'routing' : 'models'
     if (!sectionWriteNeeded || sectionSaveError) return
+    if (draftAuthorityRef.current?.unifiedSaveSchema === 1 &&
+        !sameValue(draftAuthorityRef.current, saveAuthority(statusDataRef.current))) return
     // Checked again now, against the newest status: this callback may come from an earlier render.
     if (storeNeeded && driftNow('store')) return
     if (modelWriteNeeded && (driftNow('models') || !modelSettingsStillCurrent())) return
@@ -4708,14 +5151,16 @@ function RouterPage({ ctx: pluginContext }) {
     if (AUXILIARY_TASKS.some(task => (auxiliary[task.id].writeNeeded || auxiliary[task.id].changed) && !auxiliarySourceEditableNow(task.id))) return
     const base = captureSaveSnapshot()
     const nativeSnapshot = freezeDeep({ ...base, nativePart: 'native',
-      nativeDraft: nativeDelegationDraft ? deepClone(nativeDelegationDraft) : null,
+      nativeDraft: nativeModelDraft ? deepClone(nativeModelDraft) : null,
       nativeTargets: [...nativeWriteTargets], nativeBaselines: deepClone(nativeDelegationBaselines),
-      nativeOptions: { ...nativeOptions }, nativeBaseIdentity: statusQuery.data?.readiness_context?.base_identity })
+      customDefinitions: deepClone(customSlotDefinitions(statusQuery.data)),
+      customPolicySchema: statusQuery.data?.slot_capabilities?.custom_slot_policy_schema ?? null,
+      nativeOptions: { ...nativeOptions }, nativeAuthority: deepClone(draftAuthorityRef.current), nativeBaseIdentity: draftAuthorityRef.current?.baseIdentity })
     const storeSnapshot = base
     const fallbackSnapshot = freezeDeep({ ...base,
       fallbackWrite: nativeFallbackWriteNeeded ? { targets: [...nativeFallbackWriteTargets], value: fallbackValueForScope('native', nativeFallbackDraft) } : null,
       auxiliaryWrite: auxiliaryWriteNeeded ? deepClone(auxiliaryWrite) : null })
-    const storeStep = { operation: '/preview', label: '모델 변경', prepare: revision => buildModelSectionPreviewBody(storeSnapshot, storeScope, revision) }
+    const storeStep = (scope, label) => ({ operation: '/preview', label, prepare: revision => buildModelSectionPreviewBody(storeSnapshot, scope, revision) })
     // The service checks the spare models against each target's stored main model. When the models
     // step changes that model for a spare-model target, the check is valid only after that step.
     const mainChangedFor = name => base.modelTargets.includes(name) && (() => {
@@ -4737,23 +5182,22 @@ function RouterPage({ ctx: pluginContext }) {
       label: spareParts.length === 1 && nativeFallbackWriteNeeded ? '대화 예비 모델 변경' : `예비 모델 변경(${spareParts.join('·')})`,
       prevalidate: !(storeNeeded && ((fallbackSnapshot.fallbackWrite?.targets || []).some(mainChangedFor) || auxiliaryTargetsChanging)),
       prepare: revision => buildModelSectionFallbackBody(fallbackSnapshot, revision) }
-    const steps = [...(storeNeeded ? [storeStep] : []), ...(fallbackNeeded ? [fallbackStep] : [])]
-    if (!nativeWriteNeeded) {
-      const [first, ...followUps] = steps
-      if (!first) return
-      return runSave({ operation: first.operation, scope: 'models', snapshot: first === storeStep ? storeSnapshot : fallbackSnapshot,
-        prepare: first.prepare, firstLabel: first.label, followUps })
+    const steps = []
+    if (nativeWriteNeeded && nativeBatchBody) {
+      if (!nativeDelegationSnapshotCurrent(nativeSnapshot, statusDataRef.current)) return
+      steps.push({ operation: '/delegation-preview', label: '맡기는 방식과 예비 모델', nativeWrite: true,
+        prepare: () => ({ body: nativeBatchBody }), beforeApply: () => nativeDelegationSnapshotCurrent(nativeSnapshot, statusDataRef.current) })
     }
-    // The method is always sent; slot spare models only for the method whose slot cards are on screen.
-    if (nativeDelegationError || !nativeStorageAvailable || readNativeSaveFence(pluginContext.storage, scopeKey, statusDataRef.current?.readiness_context?.base_identity) ||
-      !nativeDelegationSnapshotCurrent(nativeSnapshot, statusDataRef.current)) return
-    return runSave({ operation: '/delegation-preview', scope: 'models', snapshot: nativeSnapshot, nativeWrite: true, firstLabel: '맡기는 방식과 예비 모델',
-      beforeApply: () => nativeDelegationSnapshotCurrent(nativeSnapshot, statusDataRef.current),
-      prepare: () => ({ body: buildNativeDelegationBatchBody(nativeSnapshot.revision, nativeSnapshot.profile, nativeSnapshot.nativeTargets,
-        nativeSnapshot.nativeDraft, nativeSnapshot.nativeBaselines, nativeSnapshot.profiles, 'native', nativeSnapshot.nativeOptions), errors: [] }),
-      followUps: steps })
+    if (modelWriteNeeded) steps.push(storeStep('models', '모델 변경'))
+    if (slotsNeeded) steps.push(storeStep('routing', '작업 슬롯 모델 변경'))
+    if (fallbackNeeded) steps.push(fallbackStep)
+    const intent = customPending ? freezeDeep(deepClone(customIntent)) : null
+    if (intent) steps.push({ operation: '/delegation-preview', label: '사용자지정 예비 모델', custom: true })
+    const checkpoint = draftAuthorityRef.current?.unifiedSaveSchema === 1 ? draftAuthorityRef.current?.storeSha ?? null : undefined
+    const [first, ...followUps] = steps
+    if (first) return runSave({ ...first, scope: 'models', firstLabel: first.label, followUps,
+      snapshot: nativeSnapshot, checkpoint, intent })
   }
-
 
   // The profile delegation section's own save: the same '/delegation-preview' path and save fence,
   // with only the allow-list, descriptions and consent taken from the draft.
@@ -4911,6 +5355,7 @@ function RouterPage({ ctx: pluginContext }) {
       return !item || item.routing?.enabled === false || routingSkillEnabled(item) === false
     }))
     setRoutingTargets(current => reconcileModelTargets(current, rows.map(item => item.name)))
+    draftAuthorityRef.current = saveAuthority(response.data)
     setDraftRevision(response.data.revision)
     if (row) {
       const nextDraft = copyProfileDraft(row)
@@ -5064,9 +5509,9 @@ function RouterPage({ ctx: pluginContext }) {
       jsxs('div', { style: styles.selectionToolbar, children: [
         jsxs('div', { style: styles.statusLine, children: [jsx(Badge, { variant: allTargetsSelected && profileNames.length > 1 ? 'warn' : 'muted', children: targetSummary }), jsx('span', { style: styles.hint, children: `${selectedTargets.length}개 선택` })] }),
         jsxs('div', { style: styles.actions, children: [
-          jsx(Button, { id: 'model-target-source', size: 'sm', variant: 'secondary', disabled, onClick: selectSourceTargets, children: '불러온 프로필만' }),
-          jsx(Button, { id: 'model-target-all', size: 'sm', variant: 'secondary', disabled, onClick: selectAllTargets, children: '모두 선택' }),
-          jsx(Button, { id: 'model-target-none', size: 'sm', variant: 'secondary', disabled, onClick: selectNoTargets, children: '모두 해제' })
+          jsx(Button, { id: 'model-target-source', size: 'sm', variant: 'secondary', disabled: disabled && !allowCleanModelTargetEdit, onClick: selectSourceTargets, children: '불러온 프로필만' }),
+          jsx(Button, { id: 'model-target-all', size: 'sm', variant: 'secondary', disabled: disabled && !allowCleanModelTargetEdit, onClick: selectAllTargets, children: '모두 선택' }),
+          jsx(Button, { id: 'model-target-none', size: 'sm', variant: 'secondary', disabled: disabled && !allowCleanModelTargetEdit, onClick: selectNoTargets, children: '모두 해제' })
         ] })
       ] }),
       allTargetsSelected && profileNames.length > 1 ? jsx('p', { role: 'note', style: styles.warning, children: `모든 ${profileNames.length}개 프로필이 적용 대상입니다. 저장하면 확인 단계 없이 바로 적용됩니다.` }) : null,
@@ -5076,9 +5521,9 @@ function RouterPage({ ctx: pluginContext }) {
           nativeFallbackSkippedTargets.includes(row.name) ? `대화 예비 모델은 적용하지 않습니다. ${nativeFallbackSkipReasons[row.name]}` : '',
           ...AUXILIARY_TASKS.map(task => auxiliary[task.id].skipReasons[row.name] ? `${task.label} 예비 모델은 적용하지 않습니다. ${auxiliary[task.id].skipReasons[row.name]}` : '')
         ].filter(Boolean).join(' ') || undefined : undefined,
-        checked: selectedTargets.includes(row.name), disabled, onChange: checked => toggleModelTarget(row.name, checked) }) }, row.name))
+        checked: selectedTargets.includes(row.name), disabled: disabled && !allowCleanModelTargetEdit, onChange: checked => toggleModelTarget(row.name, checked) }) }, row.name))
         .concat(missingModelTargets.map(name => jsx('div', { style: styles.profileChoice, children: jsx(CheckRow, { id: `model-target-${name}`, label: name,
-          detail: '이 프로필을 더 이상 찾을 수 없습니다. 체크를 해제하세요.', checked: true, disabled, onChange: checked => toggleModelTarget(name, checked) }) }, `missing:${name}`))) }),
+          detail: '이 프로필을 더 이상 찾을 수 없습니다. 체크를 해제하세요.', checked: true, disabled: disabled && !allowCleanModelTargetEdit, onChange: checked => toggleModelTarget(name, checked) }) }, `missing:${name}`))) }),
       jsxs('div', { id: 'model-section-summary', role: 'note', style: { ...styles.cardSection, display: 'flex', flexDirection: 'column', gap: '0.45rem', overflowWrap: 'anywhere' }, children: [
         jsx('strong', { children: '저장할 내용' }),
         jsx('p', { style: styles.hint, children: `적용 대상: ${selectedTargets.join(', ') || '선택 안 됨'}` }),
@@ -5091,7 +5536,7 @@ function RouterPage({ ctx: pluginContext }) {
       ] }),
       sectionSaveError ? jsx('p', { role: 'alert', style: styles.warning, children: sectionSaveError }) : null,
       sectionErrors.models ? jsx('p', { role: 'alert', style: styles.warning, children: sectionErrors.models }) : null,
-      jsx(Button, { id: 'model-section-save', size: 'sm', variant: 'secondary', style: { whiteSpace: 'normal', height: 'auto', minHeight: '2.1rem' }, disabled: disabled || sectionSaveBlocked || !sectionWriteNeeded, onClick: () => void saveModelSection(), children: applyPending ? '저장 중…' : `선택한 ${selectedTargets.length}개 프로필에 모델 설정 저장` })
+      jsx(Button, { id: 'model-section-save', size: 'sm', variant: 'secondary', style: { whiteSpace: 'normal', height: 'auto', minHeight: '2.1rem' }, disabled: disabled || sectionSaveBlocked || !sectionWriteNeeded, onClick: () => void saveModelSection(), children: applyPending ? '저장 중…' : `선택한 ${selectedTargets.length}개 프로필에 모델·예비 설정 저장` })
     ]
   })
 
@@ -5115,7 +5560,7 @@ function RouterPage({ ctx: pluginContext }) {
   const slotTimeoutFields = taskSlots().map(slot => slot.fixedLimit
     ? jsxs('div', { id: `slot-timeout-${slot.id}`, style: styles.field, children: [
       jsx('span', { style: styles.fieldName, children: slot.label }),
-      jsx('span', { style: { ...styles.hint, paddingBlock: '0.45rem' }, children: '5분 고정 · ask_advisor 도구가 호출마다 정합니다. 이 화면에서는 바꾸지 않습니다.' })
+      jsx('span', { style: { ...styles.hint, paddingBlock: '0.45rem' }, children: '약 5분 목표 · ask_advisor 도구가 호출마다 정합니다. 더 걸리면 결과가 나올 때까지 기다립니다. 이 화면에서는 바꾸지 않습니다.' })
     ] }, slot.id)
     : jsx(TimeoutField, {
       id: `slot-timeout-${slot.id}`,
@@ -5127,7 +5572,7 @@ function RouterPage({ ctx: pluginContext }) {
       disabled: timeoutFieldsLocked,
       describedBy: 'timeout-policy-explanation'
     }, slot.id))
-  const timeoutSettingsSection = section('작업별 실행 시간 제한', `불러온 프로필의 일반 위임 작업과 작업 슬롯마다의 실행 시간 제한을 분 단위로 편집하고, 아래 시간 제한 적용 대상에 저장합니다. 슬롯 칸을 비워 두면 기본값(${defaultSlotSeconds === null ? '확인할 수 없음' : timeoutDurationText(defaultSlotSeconds)})이 적용되고, 0은 제한하지 않습니다. 조언 슬롯은 호출마다 5분으로 고정됩니다. 모델·라우팅·폴백 적용 대상과는 독립적입니다.`, jsxs('div', {
+  const timeoutSettingsSection = section('작업별 실행 시간 제한', `불러온 프로필의 일반 위임 작업과 작업 슬롯마다의 실행 시간 제한을 분 단위로 편집하고, 아래 시간 제한 적용 대상에 저장합니다. 슬롯 칸을 비워 두면 기본값(${defaultSlotSeconds === null ? '확인할 수 없음' : timeoutDurationText(defaultSlotSeconds)})이 적용되고, 0은 제한하지 않습니다. 조언 슬롯은 약 5분을 목표로 하며, 더 걸리면 결과가 나올 때까지 기다립니다. 모델·라우팅·폴백 적용 대상과는 독립적입니다.`, jsxs('div', {
     style: { display: 'flex', flexDirection: 'column', gap: '0.8rem' },
     children: [
       jsx('p', { id: 'timeout-policy-explanation', role: 'note', style: styles.hint, children: '작업을 얼마나 오래 실행할지 분 단위로 정합니다. 0은 전체 실행 시간을 제한하지 않습니다. 제한에 도달하면 중단을 요청하지만, 실제로 멈추기까지 시간이 걸릴 수 있습니다. 응답 대기 같은 Hermes의 다른 제한은 그대로 유지됩니다.' }),
@@ -5287,13 +5732,13 @@ function RouterPage({ ctx: pluginContext }) {
         jsx('div', { id: 'conversation-models', style: { display: 'flex', flexDirection: 'column', gap: '0.9rem' }, children: modelFields }),
         jsx(NativeDelegationCard, { dto: currentRow?.native_delegation, draft: nativeDelegationDraft, catalog: modelCatalog,
           targets: nativeWriteTargets, disabled: disabled || !nativeStorageAvailable,
-          slots: { support: slotInfo, draft: draft?.slots || null, models: draft?.models || null, disabled, onFollow: changeSlotFollow, onRoute: updateSlotRoute, limitText: slotLimitText,
+          slots: { support: slotInfo, editAuthority: draftAuthorityRef.current, frozenNative: frozenNativeDraft, definitions, draft: draft?.slots || null, models: draft?.models || null, disabled, onFollow: changeSlotFollow, onRoute: updateSlotRoute, onPromoteSpare: swapSlotWithFirstSpare, customSpareReady, limitText: slotLimitText,
             firstSave: profiles.every(row => !(row.slots?.stored || []).length && row.native_delegation?.policy_schema !== 2 && row.native_delegation?.auto_policy_schema !== 2) },
           onChange: updateNativeDelegationDraft }),
         reenableGroup,
         modelTargetGroup
       ] })) : null,
-      profiles.length && !needsReload ? jsx(CustomSlotsSection, { status: statusQuery.data, rest: ctx.rest, disabled: disabled || revisionChanged, onApplied: () => reloadStatus() }) : null,
+      profiles.length ? jsx(CustomSlotsSection, { status: statusQuery.data, rest: ctx.rest, disabled: disabled || revisionChanged || needsReload, onApplied: () => reloadStatus(), onDirtyChange: noteDefinitionDirty }, scopeKey) : null,
       profiles.length ? profileDelegationSection : null,
       profiles.length ? timeoutSettingsSection : null,
       pageVanished.length ? jsx('div', { id: 'page-vanished-alert', role: 'alert', style: styles.warning, children: `전체 저장: ${vanishedMessage(pageVanished)}` }) : null,
@@ -6564,7 +7009,7 @@ export function ProfileJobsPanel({ ctx, scope, observer, executionData, refreshE
 export default {
   id: PLUGIN_ID,
   name: '모델 및 라우팅',
-  version: '0.19.1',
+  version: '0.20.0',
   defaultEnabled: false,
   register(ctx) {
     preparationStorage = ctx.storage || null

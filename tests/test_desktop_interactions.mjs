@@ -632,6 +632,29 @@ const nativeReply = operation => operation === 'delegation-preview' ? { plan_id:
   : operation === 'preview' ? { plan_id: 'store-plan', changes: [], warnings: [] } : { status: 'applied', revision: 7 }
 // A hand-picked target list is copy intent for the whole section: the delegation method first, then the models.
 const CHAIN = ['delegation-preview', 'preview', 'status', 'apply', 'preview', 'apply']
+const scopedOps = calls => calls.map(({ operation, body }) => operation === 'preview' ? `preview:${body.save_scope}` : operation)
+const copyChain = ['delegation-preview', 'preview:models', 'preview:routing', 'status', 'apply', 'preview:models', 'apply', 'preview:routing', 'apply']
+// Assign a distinct plan to every preview, including the throwaway prevalidation plans.
+function trackScopeApplies(h, responder = nativeReply) {
+  const issued = new Map(), applied = new Map()
+  let sequence = 0
+  h.setResponder((op, body) => {
+    const result = responder(op, body)
+    if (op === 'preview') {
+      const id = `scoped-plan-${++sequence}`
+      issued.set(id, structuredClone(body))
+      return { ...result, plan_id: id }
+    }
+    if (op === 'apply' && issued.has(body.plan_id)) {
+      const saved = issued.get(body.plan_id)
+      assert.ok(!applied.has(saved.save_scope), `duplicate ${saved.save_scope} apply`)
+      applied.set(saved.save_scope, saved)
+    }
+    return result
+  })
+  return applied
+}
+
 
 test('each slot shows its own editable model next to its spare switching, following the unsaved draft', () => {
   const h = harness({ data: nativeBatchFixture() })
@@ -674,9 +697,9 @@ test('native bulk save carries every target own frozen digest and no unrelated m
   assert.match(text(h.byId('model-section-summary')), /default.*claire.*other/)
   assert.match(text(h.byId('model-section-summary')), /예비 모델을 둔 슬롯 1개/)
   assert.match(text(h.byId('native-delegation-settings')), /추가 비용|비용이 늘/)
-  h.setResponder(nativeReply)
+  const applied = trackScopeApplies(h)
   h.click('model-section-save'); await h.flush()
-  assert.deepEqual(h.calls.map(call => call.operation), CHAIN)
+  assert.deepEqual(scopedOps(h.calls), copyChain)
   const updates = h.calls[0].body.updates
   assert.deepEqual(updates.map(row => row.profile), ['default', 'claire', 'other'])
   assert.deepEqual(updates.map(row => row.expected_digest), ['a', 'b', 'c'].map(c => c.repeat(64)))
@@ -687,15 +710,18 @@ test('native bulk save carries every target own frozen digest and no unrelated m
   }
   assert.equal(JSON.stringify(h.calls[0].body).includes('bulk-main'), false)
   assert.equal(Object.hasOwn(h.calls[0].body, 'timeout_updates'), false)
-  // Role models and the untouched slot declarations follow in one store plan for the same targets.
-  const store = h.calls[4].body
-  assert.equal(Object.hasOwn(store, 'save_scope'), false)
-  assert.equal(store.models.main.model, 'bulk-main')
-  assert.deepEqual(store.model_targets, ['default', 'claire', 'other'])
-  assert.deepEqual(store.routing_targets, ['default', 'claire', 'other'])
-  assert.deepEqual(store.routing, { enabled: true, slots: declarations() })
-  assert.deepEqual(store.routing_profiles, ['default', 'claire', 'other'])
-  assert.equal(Object.hasOwn(store, 'timeout_updates'), false)
+  const models = applied.get('models'), routing = applied.get('routing')
+  assert.deepEqual([...applied.keys()], ['models', 'routing'])
+  assert.equal(models.models.main.model, 'bulk-main')
+  assert.deepEqual(models.model_targets, ['default', 'claire', 'other'])
+  assert.deepEqual(models.routing_targets, [])
+  assert.deepEqual(routing.model_targets, [])
+  assert.deepEqual(routing.routing_targets, ['default', 'claire', 'other'])
+  assert.deepEqual(routing.routing, { enabled: true, slots: declarations() })
+  for (const body of [models, routing]) {
+    assert.deepEqual(body.routing_profiles, ['default', 'claire', 'other'])
+    assert.equal(Object.hasOwn(body, 'timeout_updates'), false)
+  }
 })
 
 test('native empty/subset selection survives source changes and explicit status refresh without widening', async () => {
@@ -884,9 +910,11 @@ test('a selected target that disappears stays ticked and blocks by name; one tha
   h.setData(next); h.render()
   assert.match(text(h.byId('model-section-skipped')), /other/)
   assert.match(text(h.byId('model-section-targets')), /맡기는 방식과 슬롯 예비 모델은 적용하지 않습니다\. 이 프로필은 설정을 변경할 수 없습니다/)
-  h.setResponder(nativeReply); h.click('model-section-save'); await h.flush()
+  const applied = trackScopeApplies(h); h.click('model-section-save'); await h.flush()
   assert.deepEqual(h.calls[0].body.updates.map(row => row.profile), ['default', 'claire'])
-  assert.deepEqual(h.calls[4].body.model_targets, ['default', 'claire', 'other'])
+  assert.deepEqual(scopedOps(h.calls), copyChain)
+  assert.deepEqual(applied.get('models').model_targets, ['default', 'claire', 'other'])
+  assert.deepEqual(applied.get('routing').routing_targets, ['default', 'claire', 'other'])
 })
 
 test('native all-selected never enables a profile saved with role routing disabled', async () => {
@@ -895,10 +923,11 @@ test('native all-selected never enables a profile saved with role routing disabl
   h.select('native-delegation-backend', 'model-router'); h.click('model-target-all'); h.check('model-copy-all', true)
   assert.deepEqual(h.selected('model-target-'), ['claire', 'default', 'other'])
   assert.match(text(h.byId('model-section-targets')), /적용하지 않습니다\. 이 프로필의 작업 분담이 꺼져 있습니다/)
-  h.setResponder(nativeReply); h.click('model-section-save'); await h.flush()
+  const applied = trackScopeApplies(h); h.click('model-section-save'); await h.flush()
   assert.deepEqual(h.calls[0].body.updates.map(row => row.profile), ['default', 'claire'])
   assert.equal(JSON.stringify(h.calls[0].body).includes('routing_profiles'), false)
-  assert.deepEqual(h.calls[4].body.routing_profiles, ['default', 'claire'], 'saving models never turns routing back on')
+  assert.deepEqual(scopedOps(h.calls), copyChain)
+  for (const scope of ['models', 'routing']) assert.deepEqual(applied.get(scope).routing_profiles, ['default', 'claire'], 'saving models never turns routing back on')
 })
 
 test('native preview resolving after page unmount cannot start an apply', async () => {
@@ -1066,7 +1095,7 @@ for (const changed of ['excluded-source', 'selected-target', 'root']) {
     else fresh.profiles.find(row => row.name === (changed === 'excluded-source' ? 'claire' : 'other')).native_delegation.digest = 'f'.repeat(64)
     h.setResponder(nativeReply); h.setStatusResponder(() => fresh)
     h.click('model-section-save'); await h.flush()
-    assert.deepEqual(h.calls.map(call => call.operation), ['delegation-preview', 'preview', 'status'])
+    assert.deepEqual(scopedOps(h.calls), ['delegation-preview', 'preview:models', 'preview:routing', 'status'])
     assert.deepEqual(h.calls[0].body.updates.map(row => row.profile), ['other'])
     assert.notDeepEqual(h.data(), fresh, 'fresh validation must not silently rebase query/drafts')
   })
@@ -1210,7 +1239,8 @@ test('priority buttons reorder a slot spare chain and the model section save sen
   h.input('slot-design-spare-provider-0', first.provider); h.input('slot-design-spare-model-0', first.model)
   h.click('slot-design-fallback-add')
   h.input('slot-design-spare-provider-1', second.provider); h.input('slot-design-spare-model-1', second.model)
-  assert.equal(h.byId('slot-design-spare-up-0').props.disabled, true, 'the first one cannot move up')
+  assert.equal(text(h.byId('slot-design-spare-up-0')), '메인으로', 'the first spare can be promoted to the slot main')
+  assert.equal(h.byId('slot-design-spare-up-0').props.disabled, false)
   assert.equal(h.byId('slot-design-spare-down-1').props.disabled, true, 'the last one cannot move down')
   assert.equal(text(h.byId('slot-design-spare-up-1')), '위로')
   assert.equal(text(h.byId('slot-design-spare-down-0')), '아래로')
@@ -1287,14 +1317,13 @@ test('a spare-model step that fails after the models applied is reported exactly
 })
 
 // Each target's summary line names exactly what the bodies write to it.
-function writtenParts(name, calls) {
+function writtenParts(name, calls, applied) {
   const native = calls.find(call => call.operation === 'delegation-preview')?.body.updates.find(update => update.profile === name)
-  const store = calls.filter(call => call.operation === 'preview').at(-1)?.body
+  const models = applied.get('models'), routing = applied.get('routing')
   const spare = calls.filter(call => call.operation === 'fallback-preview').at(-1)?.body.updates.find(update => update.profile === name)
-  const scope = store?.save_scope ?? null
   return [
-    store && (scope === null || scope === 'models') && store.model_targets.includes(name) ? '대화 모델' : '',
-    store && (scope === null || scope === 'routing') && Object.hasOwn(store.routing, 'slots') && (store.routing_targets || [store.profile]).includes(name) ? '작업 슬롯 모델' : '',
+    models.model_targets.includes(name) ? '대화 모델' : '',
+    Object.hasOwn(routing.routing, 'slots') && routing.routing_targets.includes(name) ? '작업 슬롯 모델' : '',
     native ? '맡기는 방식(' : '',
     native && Object.hasOwn(native, 'slot_policy') ? '슬롯 예비 모델' : '',
     spare ? `대화 예비 모델(${spare.native_fallback.enabled ? `${spare.native_fallback.chain.length}개 사용` : '사용 안 함'})` : ''
@@ -1312,13 +1341,13 @@ test('each target summary line matches what the bodies write to that target', as
   const lines = Object.fromEntries(['claire', 'other'].map(name => [name, text(h.byId(`model-section-write-${name}`))]))
   assert.doesNotMatch(text(h.byId('model-section-summary')), /모델 값만 저장합니다/)
   assert.match(lines.other, /^other: 대화 모델, 작업 슬롯 모델, 대화 예비 모델\(사용 안 함\) 저장 · 맡기는 방식·슬롯 예비 모델은 그대로 둠\(이 프로필의 작업 분담이 꺼져 있습니다/)
-  assert.match(lines.claire, /^claire: 대화 모델, 작업 슬롯 모델, 맡기는 방식\(.+\), 슬롯 예비 모델, 대화 예비 모델\(사용 안 함\) 저장$/)
-  h.setResponder(spareReply)
+  assert.match(lines.claire, /^claire: 대화 모델, 작업 슬롯 모델, 맡기는 방식\(.+\), 대화 예비 모델\(사용 안 함\) 저장$/)
+  const applied = trackScopeApplies(h, spareReply)
   h.click('model-section-save'); await h.flush()
   assert.deepEqual(h.calls.filter(call => call.operation === 'fallback-preview').at(-1).body.updates.find(update => update.profile === 'other'),
     { profile: 'other', native_fallback: { enabled: false, chain: [] } }, 'the summary named this write')
   for (const name of ['claire', 'other']) {
-    const parts = writtenParts(name, h.calls)
+    const parts = writtenParts(name, h.calls, applied)
     const listed = lines[name].replace(/^[^:]+: /, '').split(' · ')[0].replace(/ 저장$/, '')
     assert.equal(listed.split(', ').length, parts.length, `${name}: ${listed} vs ${parts.join(', ')}`)
     for (const part of parts) assert.ok(listed.includes(part), `${name}: ${part} is written but not listed`)
@@ -1392,7 +1421,7 @@ test('a partial native receipt ends the chain: the store save is not attempted',
   h.click('model-section-save'); await h.flush()
   assert.deepEqual(h.calls.map(call => call.operation), ['delegation-preview', 'preview', 'status', 'apply'])
   assert.match(text(h.render()), /일부 설정만 적용되었을 수 있습니다/)
-  assert.match(text(h.render()), /‘모델 변경’ 저장은 시작하지 않았습니다/)
+  assert.match(text(h.render()), /‘맡기는 방식과 예비 모델’ 적용 결과를 확인하세요\. ‘모델 변경’ 저장은 시작하지 않았습니다/)
   // The same is said when the native apply itself is lost.
   const g = harness({ data: slotFixture() })
   g.select('slot-design-fallback-mode', 'custom')
@@ -1402,7 +1431,7 @@ test('a partial native receipt ends the chain: the store save is not attempted',
   g.click('model-section-save'); await g.flush()
   assert.deepEqual(g.calls.map(call => call.operation), ['delegation-preview', 'preview', 'status', 'apply'])
   assert.match(text(g.render()), /적용 결과를 확인할 수 없습니다/)
-  assert.match(text(g.render()), /transport lost ‘모델 변경’ 저장은 시작하지 않았습니다/)
+  assert.match(text(g.render()), /transport lost ‘맡기는 방식과 예비 모델’ 적용 결과를 확인하세요\. ‘모델 변경’ 저장은 시작하지 않았습니다/)
 })
 
 test('profiles with task routing off get a separate re-enable save that changes membership only', async () => {
@@ -1764,10 +1793,10 @@ test('a model copy never rewrites another profile stored on default or an unlist
   assert.match(text(h.byId('model-section-skipped')), /default, other/)
   assert.match(text(h.byId('model-section-targets')), /‘기본 위임 모델 사용 \(이전 방식\)’ 방식으로 저장되어 있어 그대로 둡니다/)
   assert.match(text(h.byId('model-section-targets')), /‘별도 고급 설정’ 방식으로 저장되어 있어 그대로 둡니다/)
-  h.setResponder(nativeReply); h.click('model-section-save'); await h.flush()
-  assert.deepEqual(h.calls.map(call => call.operation), CHAIN)
+  const applied = trackScopeApplies(h); h.click('model-section-save'); await h.flush()
+  assert.deepEqual(scopedOps(h.calls), copyChain)
   assert.deepEqual(h.calls[0].body.updates.map(update => [update.profile, update.backend]), [['claire', 'model-router']])
-  assert.deepEqual(h.calls[4].body.model_targets, ['default', 'claire', 'other'], 'the models are still copied')
+  assert.deepEqual(applied.get('models').model_targets, ['default', 'claire', 'other'], 'the models are still copied')
 })
 
 test('the profile section is read-only unless the loaded profile is stored on a profile method', () => {
@@ -2806,4 +2835,24 @@ test('partial: a default-only edit whose only target uses automatic selection na
   assert.equal(h.byId('profile-section-save').props.disabled, true)
   assert.match(page, /바뀐 전문 프로필 설정을 받을 수 있는 프로필이 적용 대상에 없습니다\. default: 모델 \/ 프로필 통합 선택 방식이라 기본 전문 프로필을 쓰지 않아/)
   assert.doesNotMatch(page, /바뀐 전문 프로필 설정이 없어 저장할 것이 없습니다/)
+})
+
+test('a profile-only revocation still saves when custom-slot definitions exist', async () => {
+  const data = profileFixture()
+  data.slot_capabilities.custom_slots = [{ id: 'custom:qa', label: 'QA', description: 'QA 작업' }]
+  data.slot_capabilities.custom_slot_policy_schema = 1
+  for (const row of data.profiles) {
+    row.native_delegation.custom_slot_policy_supported = true
+    row.native_delegation.custom_policy_schema = 1
+    row.native_delegation.custom_slot_policy = {}
+    row.native_delegation.auto_custom_slot_policy = {}
+  }
+  data.profiles.find(row => row.name === 'claire').native_delegation.profile_routes = {
+    profiles: [{ name: 'other', description: 'Role of other' }], default: 'other'
+  }
+  const h = harness({ data })
+  h.check('native-profile-other', false)
+  assert.equal(h.byId('profile-section-save').props.disabled, false)
+  h.setResponder(nativeReply); h.click('profile-section-save'); await h.flush()
+  assert.ok(h.calls.some(call => call.operation === 'delegation-preview'))
 })

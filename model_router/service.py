@@ -24,6 +24,7 @@ from . import slots as slot_model
 # One status read asks the same questions (which profiles exist, the source package identity) per
 # row. While a read is active those answers are computed once; the scope ends with the read.
 _READ_SCOPE: ContextVar[dict | None] = ContextVar("model_router_read_scope", default=None)
+_NO_EXPECTED = object()
 
 
 @contextmanager
@@ -87,6 +88,7 @@ MODEL_SETTINGS_SCHEMA = 1
 # forms (slot declarations merged over each target's stored ones, a patch of runtime limits, slot
 # spare-model and profile-route patches). Without the marker every body is a full section.
 PARTIAL_SAVE_SCHEMA = 1
+CUSTOM_SLOT_POLICY_SCHEMA = 1
 NATIVE_EDIT_ROLES = ("main", "compression", "title")
 ROLE_STATES = ("verified", "unverified")
 ROLE_SOURCES = ("explicit", "inherited")
@@ -631,10 +633,16 @@ def _external_change(profile: str, field: str) -> ExternalChange:
 
 def cli_error_payload(exc: BaseException) -> dict[str, Any]:
     """The MODEL_ROUTER_JSON error frame for an exception escaping a CLI operation."""
-    payload: dict[str, Any] = {
-        "error": type(exc).__name__,
-        "message": "작업이 완료되지 않았습니다. 상태를 확인한 후 다시 미리보기 하세요.",
-    }
+    generic = "작업이 완료되지 않았습니다. 상태를 확인한 후 다시 미리보기 하세요."
+    message = generic
+    # A validation/conflict message is authored by this service and names the profile/field or
+    # setting to fix. Keep the old generic text for unknown errors and ExternalChange, whose
+    # technical message is replaced by the page's conflict guidance.
+    if not isinstance(exc, ExternalChange) and isinstance(exc, (ValueError, RevisionConflict, ServiceError)):
+        candidate = str(exc).strip()
+        if candidate and len(candidate) <= 300 and not any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in candidate):
+            message = candidate
+    payload: dict[str, Any] = {"error": type(exc).__name__, "message": message}
     if isinstance(exc, ExternalChange):
         payload["conflict"] = {"profile": str(exc.profile), "field": str(exc.field)}
     return payload
@@ -947,6 +955,12 @@ class Service:
         except FileNotFoundError:
             return "absent"
 
+    def _check_save_checkpoint(self, body: dict, sha: str) -> None:
+        if body.get("expected_store_sha256", sha) != sha:
+            raise RevisionConflict("settings bytes changed since previous step")
+        if "expected_base_identity" in body and body["expected_base_identity"] != installation._root_identity(self.root):
+            raise RevisionConflict("installation changed since previous step")
+
     def _preserve_untouched_entries(self, after: dict[str, Any], loaded: dict[str, Any], expected_digest: str,
                                     custom: Any = ()) -> dict[str, Any]:
         """The plan's entries, with every entry the plan leaves unchanged kept exactly as stored.
@@ -976,8 +990,27 @@ class Service:
                 kept[name] = entry
         return kept
 
+    def _custom_slot_snapshot(self) -> tuple[dict[str, Any] | None, str, dict[str, str]]:
+        """Hash and decode one byte string: never pair a definition with a separate store read."""
+        from .native_settings import custom_definition_refs
+        if not native_service._safe_path(self.store_path):
+            raise ServiceError("unsafe custom slot settings path")
+        try:
+            raw = self.store_path.read_bytes()
+            stored = self._parse_store(json.loads(raw.decode("utf-8")))
+        except FileNotFoundError:
+            return None, "absent", {}
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise ServiceError("custom slot settings are unreadable") from exc
+        if stored is None:
+            raise ServiceError("invalid custom slot settings snapshot")
+        sha = hashlib.sha256(raw).hexdigest()
+        return stored, sha, custom_definition_refs(stored["revision"], sha, stored["custom_slots"])
+
     def _load_store(self) -> dict[str, Any] | None:
-        data = _read_json(self.store_path)
+        return self._parse_store(_read_json(self.store_path))
+
+    def _parse_store(self, data: Any) -> dict[str, Any] | None:
         if data is None:
             return None
         if (
@@ -1174,22 +1207,29 @@ class Service:
                 receipt["cleanup_failed_profiles"] = sorted(failed)
                 self._store_apply(receipt)
 
-    def _write_key(self, profile: str, key: str, value: Any) -> None:
+    def _write_key(self, profile: str, key: str, value: Any, *, expected: Any = _NO_EXPECTED) -> None:
         if self.writer is not None:
             self.writer(profile, key, value)
             return
         workers = getattr(self, "_config_workers", None)
         if workers is not None:
-            from .config_writer import ConfigWriter, ConfigWriterError
+            from .config_writer import ConfigWriter, ConfigWriterConflict, ConfigWriterError
             self._require_profile(profile)
             try:
                 if profile not in workers:
                     workers[profile] = ConfigWriter(self._env(profile))
-                workers[profile].set(key, value)
+                if expected is _NO_EXPECTED:
+                    workers[profile].set(key, value)
+                else:
+                    workers[profile].set(key, value, expected=expected)
                 return
+            except ConfigWriterConflict as exc:
+                raise RevisionConflict(f"config key {key} changed during write; reload and retry") from exc
             except (OSError, ConfigWriterError) as exc:
                 raise ServiceError(f"could not write config key {key}") from exc
         rendered = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        if expected is not _NO_EXPECTED:
+            raise ServiceError("conditional config write is unavailable without the isolated writer")
         try:
             result = subprocess.run(
                 self._command(profile, "config", "set", key, rendered, "--force"),
@@ -2006,6 +2046,7 @@ class Service:
             if (not isinstance(profiles, list) or not profiles or any(not isinstance(name, str) for name in profiles)
                     or len(set(profiles)) != len(profiles) or not set(profiles) <= set(discovered)):
                 raise ValueError("profiles must be distinct known profile names")
+        store_sha = self._store_file_digest()
         stored = self._load_store()
         entries = stored["profiles"] if stored else {}
         wanted = [name for name in discovered if profiles is None or name in profiles]
@@ -2013,6 +2054,7 @@ class Service:
             "role_proposal": {"schema": 1, "transport": "native_cli", "available": False, "reason_code": "unsupported_transport"},
             "model_settings_schema": MODEL_SETTINGS_SCHEMA,
             "partial_save_schema": PARTIAL_SAVE_SCHEMA,
+            "store_sha256": store_sha,
             "revision": stored["revision"] if stored else 0,
             "current_profile": self.active_profile(),
             "profiles": [],
@@ -2027,12 +2069,18 @@ class Service:
                 "blocking_profiles": self._slot_blocking_profiles(discovered),
                 # Operator-added slots, shared by every profile (see custom_slots_preview).
                 "custom_slots_supported": True,
+                # This service accepts the wire; the loaded target also needs its installed-code gate.
+                "custom_slot_policy_schema": native_service.CUSTOM_SLOT_POLICY_SCHEMA,
+                "builtin_v3_batch_schema": 1,
+                "unified_save_schema": 1,
                 "custom_slot_limit": slot_model.CUSTOM_SLOT_LIMIT,
                 "custom_slots": copy.deepcopy((stored or {}).get("custom_slots") or []),
             },
         }
         if not paged:
             result["profiles"] = [self._status_row(name, entries, stored) for name in wanted]
+            if self._store_file_digest() != store_sha:
+                result["store_sha256"] = None  # Display remains readable, but is not a save checkpoint.
             return result
         result["profile_names"] = list(discovered)
         result["pending_profiles"] = []
@@ -2044,6 +2092,8 @@ class Service:
                 result["pending_profiles"] = wanted[index:]
                 break
             result["profiles"].append(row)
+        if self._store_file_digest() != store_sha:
+            result["store_sha256"] = None  # Display remains readable, but is not a save checkpoint.
         return result
 
     def _status_row(self, name: str, entries: dict[str, Any], stored: dict[str, Any] | None) -> dict[str, Any]:
@@ -2082,7 +2132,7 @@ class Service:
             "fallbacks": self._fallback_dto(name, view_entry),
             "auxiliary_fallbacks": self._auxiliary_status(name),
             "readiness": installation.profile_readiness(self, name, stored),
-            "native_delegation": native_service.status(self, name),
+            "native_delegation": native_service.status(self, name, display_store=stored),
             "role_intro": self._role_intro(name),
             "initial_setup": native_service.initial_setup_status(self, name),
             "timeouts": timeouts.timeout_status(
@@ -2121,13 +2171,22 @@ class Service:
             "declarations": slot_model.effective_declarations(routing, custom),
         }
 
-    def native_route_config(self, profile: str) -> dict[str, Any]:
+    def native_route_config(self, profile: str, *, custom_spares: bool = False) -> dict[str, Any]:
         """Purpose routes for native dispatch, read from the profile's current Hermes config.
 
         A route that follows a model role uses that role exactly as Hermes resolves it now; a role
         that cannot be verified blocks only the routes that follow it (they are None, and the native
         provider refuses those tasks). Custom routes are unaffected. Nothing is written.
         """
+        if custom_spares:
+            # Derive the primary route and spare authority from one store incarnation, not two
+            # reads at a possibly reused revision. This private view is never a status/tool DTO.
+            profile = self._require_profile(profile)
+            stored, sha, refs = self._custom_slot_snapshot()
+            config = self._routing_config_from_store(profile, stored)
+            if self._store_file_digest() != sha:
+                raise RevisionConflict("routing settings changed during native dispatch")
+            return {**config, "custom_definition_refs": refs, "custom_store_sha256": sha}
         config = self.routing_config(profile)
         stored = self._load_store()
         if (stored["revision"] if stored else 0) != config["revision"]:
@@ -2152,7 +2211,9 @@ class Service:
 
     def routing_config(self, profile: str) -> dict[str, Any]:
         profile = self._require_profile(profile)
-        stored = self._load_store()
+        return self._routing_config_from_store(profile, self._load_store())
+
+    def _routing_config_from_store(self, profile: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         custom = (stored or {}).get("custom_slots") or []
         entry = stored["profiles"].get(profile) if stored else None
         if entry is None:
@@ -2410,7 +2471,7 @@ class Service:
     def preview(self, body: dict) -> dict[str, Any]:
         required = {"expected_revision", "profile", "models", "model_targets", "routing", "routing_profiles"}
         optional = {"fallback_updates", "fallback_confirmations", "routing_targets", "timeout_updates", "save_scope", "expected",
-                    "reenable_profiles", "model_settings_schema", "partial_save_schema"}
+                    "reenable_profiles", "model_settings_schema", "partial_save_schema", "expected_store_sha256", "expected_base_identity"}
         if not isinstance(body, dict) or not required <= set(body) or set(body) - required - optional:
             raise ValueError("preview body has unknown or missing fields")
         if "model_settings_schema" in body and (type(body["model_settings_schema"]) is not int or body["model_settings_schema"] != MODEL_SETTINGS_SCHEMA):
@@ -2497,6 +2558,7 @@ class Service:
         slots_submitted = submitted_routing is not None and "slots" in submitted_routing
 
         store_digest = self._store_file_digest()
+        self._check_save_checkpoint(body, store_digest)
         stored = self._load_store()
         revision = stored["revision"] if stored else 0
         if expected != revision:
@@ -2814,6 +2876,7 @@ class Service:
             entry["routing"]["slots"] = {slot: value for slot, value in slots.items() if slot not in removed}
             changes.append({"profile": name, "field": "routing.slots", "before": {slot: slots[slot] for slot in gone}, "after": None})
         timeout_profiles = self._discover_profiles_now()
+        self._check_removed_slot_spares(removed, timeout_profiles)
         cleanup = self._custom_limit_cleanup({item["id"] for item in current}, removed, timeout_profiles)
         for name, item in cleanup.items():
             if not item["pre"] and not item["post"]:
@@ -2844,6 +2907,31 @@ class Service:
             plan["owner_profile"] = self.active_profile()
             _atomic_write(plans_dir / (plan_id + ".json"), _json_bytes(plan))
         return {"plan_id": plan_id, "changes": json.loads(json.dumps(changes)), "warnings": [], "expires_at": expires_at}
+
+    def _check_removed_slot_spares(self, removed: set[str], profiles: list[str]) -> None:
+        """MVP refuses deletion until each origin revokes its own spare; never edit another backend.
+
+        Check both dormant MODEL backends (raw and effective). Unreadable/opaque settings cannot
+        establish absence. The caller repeats the check under the shared lock at replacement.
+        """
+        if not removed:
+            return
+        from .native_settings import KEY_AUTO_POLICY, KEY_POLICY
+        for profile in profiles:
+            if not native_service._safe_path(self._profile_home(profile) / "config.yaml"):
+                raise RevisionConflict(f"cannot verify custom spare settings of {profile}")
+            snapshot = self._read_native_delegation_snapshot(profile)
+            if snapshot.warnings or not snapshot.effective_available:
+                raise RevisionConflict(f"cannot verify custom spare settings of {profile}")
+            for key in (KEY_POLICY, KEY_AUTO_POLICY):
+                for block in (snapshot.raw(key), snapshot.effective(key)):
+                    if block is None:
+                        continue
+                    if not isinstance(block, dict) or not isinstance(block.get("custom_fallbacks", {}), dict):
+                        raise RevisionConflict(f"cannot verify custom spare settings of {profile}")
+                    used = removed.intersection(block.get("custom_fallbacks", {}))
+                    if used:
+                        raise RevisionConflict(f"revoke the custom spare for {', '.join(sorted(used))} in {profile} ({key}) before deleting its slot")
 
     def _custom_limit_cleanup(self, defined: set[str], removed: set[str], profiles: list[str]) -> dict[str, Any]:
         """Per profile, the custom slot limits a custom slot save drops (read-only).
@@ -2929,6 +3017,8 @@ class Service:
         if set(plan.get("timeout_profiles", [])) != set(self._discover_profiles_now()):
             raise RevisionConflict("profile inventory changed since preview; preview again")
         self._check_custom_limit_snapshots(cleanup)
+        removed = {item["id"] for item in (current or {}).get("custom_slots", [])} - {item["id"] for item in definitions}
+        self._check_removed_slot_spares(removed, plan["timeout_profiles"])
         if not plan["changes"]:
             receipt = {"status": "no_change", "plan_id": plan_id, "revision": revision, "applied": [], "remaining": [], "finished_at": _now()}
             self._store_apply(receipt)
@@ -2957,6 +3047,7 @@ class Service:
             if self._store_file_digest() != plan["store_digest"]:
                 raise RevisionConflict("settings changed during apply; preview again")
             self._check_custom_limit_snapshots(cleanup)
+            self._check_removed_slot_spares(removed, plan["timeout_profiles"])
 
         if definitions_changed:
             _atomic_write(self.store_path, _json_bytes(next_store), before_replace=store_unchanged)
@@ -3089,7 +3180,7 @@ class Service:
         fields = {"expected_revision", "updates", "confirmations"}
         # A standalone fallback save may carry the page's frozen expectations, too (see preview), and
         # the model settings wire marker (frozen model roles are then compared per role).
-        if not isinstance(body, dict) or not (set(body) == fields or (base_plan is None and fields <= set(body) <= fields | {"expected", "model_settings_schema"})):
+        if not isinstance(body, dict) or not (set(body) == fields or (base_plan is None and fields <= set(body) <= fields | {"expected", "model_settings_schema", "expected_store_sha256", "expected_base_identity"})):
             raise ValueError("fallback preview body has unknown or missing fields")
         if "model_settings_schema" in body and (type(body["model_settings_schema"]) is not int or body["model_settings_schema"] != MODEL_SETTINGS_SCHEMA):
             raise ValueError("model_settings_schema must be 1")
@@ -3167,6 +3258,7 @@ class Service:
                 raise ValueError("fallback confirmation retry flag does not match its fixed execution path")
 
         store_digest = self._store_file_digest()
+        self._check_save_checkpoint(body, store_digest)
         if base_plan is not None and base_plan.get("store_digest") != store_digest:
             raise RevisionConflict("settings changed during combined preview")
         stored = self._load_store()
@@ -3528,6 +3620,9 @@ class Service:
                 for item in plan.get("timeout_writes", []):
                     self._check_timeout_write(item)
                 receipt = {"status": "no_change", "plan_id": plan_id, "revision": revision, "applied": [], "remaining": [], "finished_at": _now()}
+                if self._store_file_digest() != plan["store_digest"]:
+                    raise RevisionConflict("settings bytes changed during apply")
+                receipt["store_sha256"] = plan["store_digest"]
                 self._store_apply(receipt)
                 return receipt
             new_revision = revision + 1 if plan["state_changed"] else revision
@@ -3547,6 +3642,7 @@ class Service:
                            "finished_at": _now()}
                 self._store_apply(receipt)
                 return receipt
+            written_sha = plan["store_digest"]
             if plan["state_changed"]:
                 # Backups and validation ran since the check above; re-check right before replacing.
                 # Only config backups exist at this point; no setting has been written.
@@ -3558,7 +3654,9 @@ class Service:
                     if self._store_file_digest() != plan["store_digest"]:
                         raise RevisionConflict("settings changed during apply; nothing was written; preview again")
 
-                _atomic_write(self.store_path, _json_bytes(next_store), before_replace=store_unchanged)
+                payload = _json_bytes(next_store)
+                written_sha = hashlib.sha256(payload).hexdigest()
+                _atomic_write(self.store_path, payload, before_replace=store_unchanged)
             applied: list[dict[str, str]] = []
             pending = list(all_writes)
             try:
@@ -3645,13 +3743,15 @@ class Service:
                     for task, expected_chain in tasks.items():
                         if current[task]["warnings"] or current[task]["actual_chain"] != expected_chain or current[task]["chain"] != expected_chain:
                             raise RevisionConflict("effective auxiliary fallback chain differs from approved selection")
+                if self._store_file_digest() != written_sha:
+                    raise RevisionConflict("settings bytes changed during apply")
 
             except Exception:
                 receipt = {"status": "partial", "plan_id": plan_id, "revision": new_revision, "applied": applied,
                            "remaining": [{"profile": item["profile"], "key": item["key"]} for item in pending], "finished_at": _now()}
                 self._store_apply(receipt)
                 return receipt
-            receipt = {"status": "applied", "plan_id": plan_id, "revision": new_revision, "applied": applied,
+            receipt = {"status": "applied", "plan_id": plan_id, "revision": new_revision, "store_sha256": written_sha, "applied": applied,
                        "remaining": [], "finished_at": _now()}
             self._store_apply(receipt)
             return receipt

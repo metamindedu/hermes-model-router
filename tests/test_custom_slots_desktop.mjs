@@ -7,7 +7,7 @@ const strip = code => code.replace(/import\s*\{[\s\S]*?\}\s*from\s*['"][^'"]+['"
   .replace(/^import \* as DesktopSDK from '@hermes\/plugin-sdk'\s*$/m, '')
   .replace(/export default /g, 'const pluginDefinition = ').replace(/^export\s+/gm, '')
 const api = new Function('DesktopSDK', `${strip(source)}\nreturn { TASK_SLOTS, taskSlots, setCustomTaskSlots, customSlotDefinitions, customSlotDraftError, customSlotChangeLines,
-  slotSupport, slotDraftError, editedSlotIds, mergePartialSlots, executionIdentity, executionLabel, executionShortLabel, CUSTOM_SLOT_LIMIT }`)({})
+  slotSupport, slotDraftError, editedSlotIds, mergePartialSlots, executionIdentity, executionLabel, executionShortLabel, CUSTOM_SLOT_LIMIT, nativeDelegationValidation }`)({})
 const threeD = { id: 'custom:3d-graphics', label: '3D·그래픽', description: 'Blender Python·Three.js 코드와 렌더 결과 검수' }
 const writing = { id: 'custom:ko-writing', label: '한국어 글쓰기', description: '자연스러운 한국어 원고 작성과 윤문' }
 const status = list => ({ slot_capabilities: { schema: 1, custom_slots_supported: true, custom_slots: list, blocking_profiles: [] } })
@@ -95,13 +95,27 @@ test('the status line names a model run by its slot, a custom slot by the label 
   assert.equal(executionLabel({ kind: 'unknown' }), '실행 종류 미확인')
 })
 
-test('the section saves through its own preview and keeps spare models off custom cards', () => {
+test('the section saves through its own preview and shows custom spare editors only for the loaded profile', () => {
   assert.match(source, /'\/custom-slots-preview': 'custom-slots-preview'/)
   assert.match(source, /rest\('\/custom-slots-preview', \{ body: \{ expected_revision: status\.revision, custom_slots: plain\(draft\) \} \}\)/)
-  assert.match(source, /const spare = spareReady && !slot\.custom \? nativeDraftSlotPolicy\(draft\)\[slot\.id\] : null/)
+  assert.match(source, /const customSpareReady = nativeCustomSlotDraftReady\(draft, dto\) && slots\.customSpareReady === true/)
+  assert.match(source, /const activeSpare = slot\.custom \? customSpare : spare/)
   assert.match(source, /children: taskSlots\(\)\.map\(slotCard\)/)
-  // Spare-model policies stay built-in only: the service refuses any other key set.
-  assert.match(source, /spareReady && TASK_SLOTS\.some\(slot => nativeDraftSlotPolicy\(draft\)\[slot\.id\]\.mode === 'custom'\)/)
+  // Custom spare policies are shown only when the loaded plugin advertises v3 and the target is the loaded profile.
+  assert.match(source, /customSpareReady && \(draft\?\.backend === 'model-router-auto' \? dto\?\.auto_policy_schema !== 3 : dto\?\.policy_schema !== 3\)/)
+  assert.match(source, /Object\.values\(nativeDraftCustomSlotPolicy\(draft\)\)\.some\(entry => entry\?\.mode === 'custom'\)/)
+})
+
+test('partial native validation checks only the rows actually sent', () => {
+  const { nativeDelegationValidation, setCustomTaskSlots, TASK_SLOTS } = api
+  setCustomTaskSlots(status([threeD, writing]))
+  const draft = { backend: 'model-router', sendPolicy: true,
+    slotPolicy: Object.fromEntries(TASK_SLOTS.map(slot => [slot.id, { mode: 'off', chain: [] }])),
+    customSlotPolicy: { [threeD.id]: { mode: 'custom' }, [writing.id]: { mode: 'off', chain: [] } } }
+  assert.match(nativeDelegationValidation(draft, [], 'native'), /3D/)
+  assert.equal(nativeDelegationValidation(draft, [], 'native', { slotIds: [], customIds: [writing.id] }), '')
+  assert.equal(nativeDelegationValidation(draft, [], 'native', { slotIds: TASK_SLOTS.map(slot => slot.id), customIds: [] }), '', 'a full built-in copy does not validate omitted custom rows')
+  setCustomTaskSlots(status([]))
 })
 
 test('lengths count code points like the service', () => {

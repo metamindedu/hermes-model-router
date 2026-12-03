@@ -259,7 +259,7 @@ def test_an_undefined_or_malformed_custom_purpose_is_refused(env, monkeypatch):
     assert provider.task_parameters({})['purpose']['enum'] == list(slots.PURPOSE_SLOTS)
 
 
-def test_custom_slots_have_no_spare_models(env, monkeypatch):
+def test_v2_custom_slots_have_no_spare_models(env, monkeypatch):
     home, service = custom_env(env)
     provider = nd.ModelRouterProvider(home, lambda: service)
     chain = [{'provider': 'other', 'model': 'spare/v1'}]
@@ -267,7 +267,7 @@ def test_custom_slots_have_no_spare_models(env, monkeypatch):
     assert set(block['fallbacks']) == set(slots.BUILTIN_SLOTS)
     for definition in (THREE_D, WRITING):
         assert provider.route_task({'purpose': definition['id'], 'goal': 'g'}, {'backends': {'model-router': block}})['fallback_providers'] == []
-    # A per-slot block naming a custom slot is never valid.
+    # Built-in v2 consent cannot be repurposed for a custom id.
     with pytest.raises(ValueError):
         ns.make_slot_consent('default', 'model-router', THREE_D['id'], chain)
 

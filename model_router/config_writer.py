@@ -11,8 +11,31 @@ import queue
 import subprocess
 import sys
 import threading
+import hashlib
 
 AUTO_ROUTING_SUPPORTED = True
+_UNSET = object()
+
+def _raw_key(data, key):
+    current = data
+    for part in key.split("."):
+        if not isinstance(current, dict) or part not in current:
+            return None, False
+        current = current[part]
+    return current, True
+
+
+def raw_value_digest(value=None, present=True):
+    """A digest that preserves type and key presence (missing != null, true != 1)."""
+    payload = {"present": False} if not present else {"present": True, "value": value}
+    rendered = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(rendered.encode("utf-8")).hexdigest()
+
+
+def _raw_key_digest(data, key):
+    value, present = _raw_key(data, key)
+    return raw_value_digest(value, present)
+
 ALLOWED_KEYS = frozenset({
     "model.provider", "model.default", "model.base_url", "model.api_mode", "agent.reasoning_effort",
     "delegation.provider", "delegation.model", "delegation.reasoning_effort", "delegation.base_url", "delegation.api_mode", "delegation.fallback_providers",
@@ -26,6 +49,9 @@ ALLOWED_KEYS = frozenset({
 class ConfigWriterError(RuntimeError):
     pass
 
+class ConfigWriterConflict(ConfigWriterError):
+    pass
+
 class ConfigWriter:
     def __init__(self, env: dict[str, str]):
         self.process = subprocess.Popen(
@@ -36,10 +62,13 @@ class ConfigWriter:
         )
         self.reader: threading.Thread | None = None
 
-    def set(self, key: str, value, timeout: float = 15):
+    def set(self, key: str, value, timeout: float = 15, expected=_UNSET):
         if key not in ALLOWED_KEYS:
             raise ConfigWriterError("unsupported config key")
-        payload = json.dumps({"key": key, "value": value}, ensure_ascii=False, separators=(",", ":"))
+        request = {"key": key, "value": value}
+        if expected is not _UNSET:
+            request["expected"] = expected
+        payload = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
         if len(payload.encode("utf-8")) > 65536:
             raise ConfigWriterError("config write payload too large")
         result = queue.Queue(maxsize=1)
@@ -57,8 +86,12 @@ class ConfigWriter:
             self.reader.start()
             line = result.get(timeout=timeout)
             reply = json.loads(line) if line else None
+            if isinstance(reply, dict) and reply.get("ok") is False and reply.get("conflict") is True:
+                raise ConfigWriterConflict("config changed during write")
             if not isinstance(reply, dict) or reply != {"ok": True}:
                 raise ConfigWriterError("config write failed")
+        except ConfigWriterConflict:
+            raise
         except (OSError, ValueError, queue.Empty) as exc:
             self.close()
             raise ConfigWriterError("config write outcome unavailable") from exc
@@ -109,25 +142,36 @@ def main():
     from argparse import Namespace
     from contextlib import redirect_stdout, redirect_stderr
     import io
-    from hermes_cli.config import config_command
+    from hermes_cli import config as config_mod
     for line in sys.stdin:
         try:
             if len(line.encode("utf-8")) > 65537:
                 raise ValueError("oversize")
             request = json.loads(line)
-            if not isinstance(request, dict) or set(request) != {"key", "value"} or request["key"] not in ALLOWED_KEYS:
+            if (not isinstance(request, dict) or set(request) not in ({"key", "value"}, {"key", "value", "expected"})
+                    or request["key"] not in ALLOWED_KEYS):
                 raise ValueError("invalid")
             value = request["value"]
             rendered = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
             # Only this isolated worker's streams are redirected. Native CLI
             # warnings can contain old endpoint details; never forward them.
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                config_command(Namespace(config_command="set", key=request["key"], value=rendered, force=True))
-            reply = {"ok": True}
+                lock = getattr(config_mod, "_CONFIG_LOCK", None)
+                with lock if lock is not None else _null_context():
+                    if "expected" in request and _raw_key_digest(config_mod.read_user_config_raw(), request["key"]) != request["expected"]:
+                        reply = {"ok": False, "conflict": True}
+                    else:
+                        config_mod.config_command(Namespace(config_command="set", key=request["key"], value=rendered, force=True))
+                        reply = {"ok": True}
         except (Exception, SystemExit):
             reply = {"ok": False}
         print(json.dumps(reply), flush=True)
     return 0
+
+
+class _null_context:
+    def __enter__(self): return None
+    def __exit__(self, *exc): return False
 
 if __name__ == "__main__":
     raise SystemExit(main())

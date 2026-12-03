@@ -11,13 +11,18 @@ import json
 import re
 from typing import Any
 
-from .slots import BUILTIN_SLOTS, require_builtin_keys
+from .slots import BUILTIN_SLOTS, CUSTOM_SLOT_LIMIT, is_custom_slot, require_builtin_keys, validate_custom_slots
 
 AUTO_ROUTING_SUPPORTED = True
 # Schema of the profile allow-list block and of the settings DTO.
 SCHEMA = 1
-# Per-slot continuation (spare model) block; any other block schema is refused.
+# Built-in entries keep their v2 consent even inside a v3 block.
 SLOT_SCHEMA = 2
+CUSTOM_BLOCK_SCHEMA = 3
+_OMITTED = object()
+CUSTOM_SLOT_POLICY_SCHEMA = 1  # sparse-patch wire feature, not the stored schema
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+_DEFINITION_REF = re.compile(r"snapshot:[0-9a-f]{64}\Z")
 BACKENDS = frozenset({"default", "model-router", "model-router-profiles", "model-router-auto"})
 KEY_BACKEND = "delegation.backend"
 KEY_POLICY = "delegation.backends.model-router"
@@ -35,36 +40,36 @@ def _literal(value: Any, pattern: re.Pattern, label: str) -> str:
     return value
 
 
+def _policy_entry(item: Any, *, custom_slot: bool = False) -> dict[str, Any]:
+    if not isinstance(item, dict) or set(item) != {"mode", "chain"}:
+        raise ValueError("invalid slot policy")
+    mode, chain = item["mode"], item["chain"]
+    if mode not in ("off", "custom") or not isinstance(chain, list):
+        raise ValueError("invalid fallback mode or chain")
+    if (mode == "off" and chain) or (mode == "custom" and not 1 <= len(chain) <= 5):
+        raise ValueError("invalid fallback chain length")
+    parsed = []
+    identities = set()
+    for route in chain:
+        if not isinstance(route, dict) or set(route) != {"provider", "model"}:
+            raise ValueError("invalid fallback route")
+        provider = _literal(route["provider"], _PROVIDER, "provider")
+        model = _literal(route["model"], _MODEL, "model")
+        if "://" in model:
+            raise ValueError("invalid model")
+        identity = (provider.casefold(), model.casefold()) if custom_slot else (provider, model)
+        if identity in identities:
+            raise ValueError("duplicate fallback route")
+        identities.add(identity)
+        parsed.append({"provider": provider, "model": model})
+    return {"mode": mode, "chain": parsed}
+
+
 def validate_policy(value: Any) -> dict[str, Any]:
-    """Validate the client per-slot policy (which must never include consent)."""
+    """Validate the client built-in policy (which must never include consent)."""
     if not isinstance(value, dict) or set(value) != set(BUILTIN_SLOTS):
         raise ValueError("policy must contain every task slot")
-    result = {}
-    for slot in BUILTIN_SLOTS:
-        item = value[slot]
-        if not isinstance(item, dict) or set(item) != {"mode", "chain"}:
-            raise ValueError("invalid slot policy")
-        mode, chain = item["mode"], item["chain"]
-        if mode not in ("off", "custom") or not isinstance(chain, list):
-            raise ValueError("invalid fallback mode or chain")
-        if (mode == "off" and chain) or (mode == "custom" and not 1 <= len(chain) <= 5):
-            raise ValueError("invalid fallback chain length")
-        parsed = []
-        identities = set()
-        for route in chain:
-            if not isinstance(route, dict) or set(route) != {"provider", "model"}:
-                raise ValueError("invalid fallback route")
-            provider = _literal(route["provider"], _PROVIDER, "provider")
-            model = _literal(route["model"], _MODEL, "model")
-            if "://" in model:
-                raise ValueError("invalid model")
-            identity = (provider, model)
-            if identity in identities:
-                raise ValueError("duplicate fallback route")
-            identities.add(identity)
-            parsed.append({"provider": provider, "model": model})
-        result[slot] = {"mode": mode, "chain": parsed}
-    return result
+    return {slot: _policy_entry(value[slot]) for slot in BUILTIN_SLOTS}
 
 
 def validate_profiles(value: Any, inventory: set[str] | list[str]) -> dict[str, Any]:
@@ -115,6 +120,46 @@ def slot_consent_matches(profile: str, backend: str, slot: str, chain: list[dict
         return False
 
 
+def _canonical_digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def custom_definition_refs(revision: int, store_sha256: str, definitions: Any) -> dict[str, str]:
+    """Use definitions and the SHA of the *same exact store bytes*, not the normalized store."""
+    if type(revision) is not int or revision < 0 or not isinstance(store_sha256, str) or not _SHA256.fullmatch(store_sha256):
+        raise ValueError("invalid custom slot definition snapshot")
+    return {item["id"]: "snapshot:" + _canonical_digest({"revision": revision, "store_sha256": store_sha256, "definition": item})
+            for item in validate_custom_slots(definitions)}
+
+
+def make_custom_slot_consent(profile: str, backend: str, slot: str, definition_ref: str, chain: Any) -> dict[str, Any]:
+    _literal(profile, _PROFILE, "profile")
+    if (backend not in ("model-router", "model-router-auto") or not is_custom_slot(slot)
+            or not isinstance(definition_ref, str) or not _DEFINITION_REF.fullmatch(definition_ref)):
+        raise ValueError("invalid custom slot consent scope or definition reference")
+    item = _policy_entry({"mode": "custom", "chain": chain}, custom_slot=True)
+    binding = {"schema": CUSTOM_BLOCK_SCHEMA, "backend": backend, "origin_profile": profile, "slot": slot,
+               "definition_ref": definition_ref, **item, "execution": "continue_conversation",
+               "trigger": "hermes_runtime", "additional_cost": True}
+    return {"schema": CUSTOM_BLOCK_SCHEMA, "digest": _canonical_digest(binding),
+            "execution": "continue_conversation", "additional_cost": True}
+
+
+def validate_custom_fallbacks(profile: str, backend: str, entries: Any) -> None:
+    """Structural/consent validation; dispatch must separately match the current definition."""
+    if not isinstance(entries, dict) or not 1 <= len(entries) <= CUSTOM_SLOT_LIMIT:
+        raise ValueError("invalid sparse custom fallback map")
+    for slot, row in entries.items():
+        if (not isinstance(row, dict) or set(row) != {"mode", "chain", "definition_ref", "consent"}
+                or row["mode"] != "custom"):
+            raise ValueError("invalid custom slot spare entry")
+        expected = make_custom_slot_consent(profile, backend, slot, row["definition_ref"], row["chain"])
+        consent = row["consent"]
+        if not (isinstance(consent, dict) and type(consent.get("schema")) is int
+                and consent.get("additional_cost") is True and consent == expected):
+            raise ValueError("invalid custom slot continuation consent")
+
+
 def default_slot_policy() -> dict[str, Any]:
     return {slot: {"mode": "off", "chain": []} for slot in BUILTIN_SLOTS}
 
@@ -134,7 +179,9 @@ def build_slot_policy_block(profile: str, policy: Any, allow_additional_cost: bo
 
 def validate_slot_policy_block(profile: str, block: Any, *, backend: str = "model-router") -> dict[str, Any]:
     """Validate a persisted per-slot block and its slot-bound consent."""
-    if not isinstance(block, dict) or set(block) != {"schema", "fallbacks"} or type(block["schema"]) is not int or block["schema"] != SLOT_SCHEMA:
+    schema = block_schema(block)
+    keys = {"schema", "fallbacks", "custom_fallbacks"} if schema == CUSTOM_BLOCK_SCHEMA else {"schema", "fallbacks"}
+    if not isinstance(block, dict) or set(block) != keys:
         raise ValueError("invalid native policy block")
     try:
         fallbacks = require_builtin_keys(block["fallbacks"])
@@ -154,41 +201,59 @@ def validate_slot_policy_block(profile: str, block: Any, *, backend: str = "mode
                 raise ValueError("off policy cannot carry consent")
         elif not slot_consent_matches(profile, backend, slot, parsed[slot]["chain"], item["consent"]):
             raise ValueError("invalid native continuation consent")
+    if schema == CUSTOM_BLOCK_SCHEMA:
+        validate_custom_fallbacks(profile, backend, block["custom_fallbacks"])
     return parsed
 
 
-def patch_slot_policy_block(profile: str, stored: Any, patch: Any, allow_additional_cost: bool, *, backend: str = "model-router") -> dict[str, Any]:
-    """Merge the submitted slots of a partial save into the stored per-slot block.
+def patch_slot_policy_block(profile: str, stored: Any, patch: Any, allow_additional_cost: bool, *,
+                            backend: str = "model-router", custom_patch: Any = _OMITTED,
+                            definition_refs: dict[str, str] | None = None) -> dict[str, Any]:
+    """Apply only the named built-in/custom rows. A single cost grant covers only submitted ON rows.
 
-    Every slot the patch leaves out keeps its stored entry exactly, consent included. A submitted
-    custom slot gets fresh slot-bound consent, an off one none. Nothing stored: the base is the
-    all-off block.
+    A missing custom entry means OFF; never materialize an OFF entry or renew omitted consent.
+    An expired but internally well-formed entry may be explicitly renewed or removed.
     """
-    if not isinstance(allow_additional_cost, bool):
+    if type(allow_additional_cost) is not bool:
         raise ValueError("cost confirmation must be boolean")
-    if not isinstance(patch, dict) or not patch or any(not isinstance(key, str) for key in patch) or set(patch) - set(BUILTIN_SLOTS):
+    if patch is None and custom_patch is not _OMITTED:
+        builtins = {}
+    elif not isinstance(patch, dict) or not patch or set(patch) - set(BUILTIN_SLOTS):
         raise ValueError("slot policy patch must name one or more known task slots")
-    if block_schema(stored) == 0:
-        base = build_slot_policy_block(profile, default_slot_policy(), False, backend=backend)
+    else:
+        builtins = {slot: _policy_entry(item) for slot, item in patch.items()}
+    customs = {}
+    refs = definition_refs or {}
+    if custom_patch is not _OMITTED:
+        if (not isinstance(custom_patch, dict) or not custom_patch or not isinstance(definition_refs, dict)
+                or any(not is_custom_slot(slot) or slot not in definition_refs for slot in custom_patch)):
+            raise ValueError("custom slot policy patch must name currently defined custom slots")
+        customs = {slot: _policy_entry(item, custom_slot=True) for slot, item in custom_patch.items()}
+    adds_spares = any(item["mode"] == "custom" for item in (*builtins.values(), *customs.values()))
+    if adds_spares and not allow_additional_cost:
+        raise ValueError("custom continuation requires explicit additional-cost confirmation")
+    if allow_additional_cost and not adds_spares:
+        raise ValueError("cost confirmation applies only to submitted slots that continue on spare models")
+    if stored is None:
+        block = build_slot_policy_block(profile, default_slot_policy(), False, backend=backend)
     else:
         validate_slot_policy_block(profile, stored, backend=backend)
-        base = copy.deepcopy(stored)
-    plain = {slot: {"mode": base["fallbacks"][slot]["mode"], "chain": base["fallbacks"][slot]["chain"]} for slot in BUILTIN_SLOTS}
-    plain.update({slot: patch[slot] for slot in patch})
-    parsed = validate_policy(plain)
-    custom = any(parsed[slot]["mode"] == "custom" for slot in patch)
-    if custom and not allow_additional_cost:
-        raise ValueError("custom continuation requires explicit additional-cost confirmation")
-    if allow_additional_cost and not custom:
-        raise ValueError("cost confirmation applies only to submitted slots that continue on spare models")
-    fallbacks = {}
-    for slot in base["fallbacks"]:
-        if slot not in patch:
-            fallbacks[slot] = copy.deepcopy(base["fallbacks"][slot])
-            continue
-        item = parsed[slot]
-        fallbacks[slot] = {**copy.deepcopy(item), "consent": make_slot_consent(profile, backend, slot, item["chain"]) if item["mode"] == "custom" else None}
-    block = {"schema": SLOT_SCHEMA, "fallbacks": fallbacks}
+        block = copy.deepcopy(stored)
+    for slot, item in builtins.items():
+        block["fallbacks"][slot] = {**item, "consent": make_slot_consent(profile, backend, slot, item["chain"])
+                                    if item["mode"] == "custom" else None}
+    entries = block.get("custom_fallbacks", {})
+    for slot, item in customs.items():
+        if item["mode"] == "off":
+            entries.pop(slot, None)
+        else:
+            ref = refs[slot]
+            entries[slot] = {**item, "definition_ref": ref, "consent": make_custom_slot_consent(profile, backend, slot, ref, item["chain"])}
+    if entries:
+        block.update(schema=CUSTOM_BLOCK_SCHEMA, custom_fallbacks=entries)
+    else:
+        block["schema"] = SLOT_SCHEMA
+        block.pop("custom_fallbacks", None)
     validate_slot_policy_block(profile, block, backend=backend)
     return block
 
@@ -242,16 +307,24 @@ def block_schema(block: Any) -> int:
     if block is None:
         return 0
     schema = block.get("schema") if isinstance(block, dict) else None
-    if type(schema) is not int or schema != SLOT_SCHEMA:
+    if type(schema) is not int or schema not in (SLOT_SCHEMA, CUSTOM_BLOCK_SCHEMA):
         raise ValueError("invalid native policy block")
     return schema
 
 
-def read_policy(profile: str, block: Any, *, backend: str = "model-router") -> dict[str, Any]:
-    """Validate a stored per-slot block (or none) and return what applies to each slot."""
-    if block_schema(block) == 0:
+def read_policy(profile: str, block: Any, *, backend: str = "model-router",
+                definition_refs: dict[str, str] | None = None) -> dict[str, Any]:
+    """Project an owned block. A v3 row without a matching live reference is ON but has no displayable chain."""
+    schema = block_schema(block)
+    if schema == 0:
         return {"schema": 0, "slot_policy": default_slot_policy()}
-    return {"schema": SLOT_SCHEMA, "slot_policy": validate_slot_policy_block(profile, block, backend=backend)}
+    result = {"schema": schema, "slot_policy": validate_slot_policy_block(profile, block, backend=backend)}
+    if schema == CUSTOM_BLOCK_SCHEMA:
+        refs = definition_refs or {}
+        result["custom_slot_policy"] = {slot: ({"mode": "custom", "chain": copy.deepcopy(row["chain"])}
+                                              if refs.get(slot) == row["definition_ref"] else {"mode": "custom"})
+                                        for slot, row in block["custom_fallbacks"].items()}
+    return result
 
 
 def validate_profiles_block(block: Any, inventory: set[str] | list[str]) -> dict[str, Any]:

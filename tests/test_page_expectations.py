@@ -602,3 +602,15 @@ def test_the_store_is_re_checked_after_the_new_payload_is_synced(tmp_path, monke
     assert stored["p1"]["models"]["delegation"]["model"] != "edit"
     assert cli.calls == []
     assert not list(service.store_path.parent.glob(f".{service.store_path.name}.*.tmp")), "the temporary file is removed"
+
+
+def test_cli_error_payload_keeps_a_safe_validation_reason():
+    from model_router.service import ExternalChange, ServiceError, cli_error_payload
+    assert cli_error_payload(ValueError("the main model of default would not resolve to the submitted route"))["message"] == \
+        "the main model of default would not resolve to the submitted route"
+    assert cli_error_payload(ServiceError("settings data is unreadable"))["message"] == "settings data is unreadable"
+    external = ExternalChange("claire", "models.main")
+    payload = cli_error_payload(external)
+    assert payload["conflict"] == {"profile": "claire", "field": "models.main"}
+    assert "작업이 완료되지 않았습니다" in payload["message"]
+    assert cli_error_payload(ValueError("bad\u0000x"))["message"].startswith("작업이 완료되지 않았습니다")

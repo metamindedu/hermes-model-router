@@ -1,6 +1,7 @@
 """Native delegation providers and side-effect-free settings validation."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -22,7 +23,9 @@ _PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 _PROVIDER = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*\Z')
 _MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[[A-Za-z0-9._-]{1,32}\])?\Z')
 AUTO_ROUTING_SUPPORTED = True
+CUSTOM_SLOT_POLICY_SCHEMA = 1
 ROLE_INTRO_INHERITANCE_SCHEMA = 1
+from . import native_settings as ns
 from .slots import ADVISOR_PURPOSES, BUILTIN_SLOTS, PURPOSE_SLOTS, is_custom_slot, require_builtin_keys
 
 
@@ -83,15 +86,16 @@ def make_slot_continuation_consent(profile: str, slot: str, chain: Any, *, backe
 
 
 def validate_native_policy(value: Any, profile: str, *, backend: str = 'model-router') -> dict[str, Any]:
-    """Validate a stored continuation block: one entry per built-in slot (schema 2)."""
+    """Validate the complete stored block, including the exact consent on each ON entry."""
     _profile(profile)
-    if not isinstance(value, dict) or set(value) != {'schema', 'fallbacks'} or type(value['schema']) is not int or value['schema'] != 2:
+    schema = ns.block_schema(value)
+    keys = {'schema', 'fallbacks', 'custom_fallbacks'} if schema == ns.CUSTOM_BLOCK_SCHEMA else {'schema', 'fallbacks'}
+    if not isinstance(value, dict) or set(value) != keys:
         raise ValueError('invalid native continuation policy')
     try:
         fallbacks = require_builtin_keys(value['fallbacks'])
     except ValueError:
         raise ValueError('invalid native continuation policy') from None
-    result = {}
     for slot, row in fallbacks.items():
         if not isinstance(row, dict) or set(row) != {'mode', 'chain', 'consent'} or row['mode'] not in ('off', 'custom'):
             raise ValueError('invalid native continuation policy')
@@ -106,13 +110,15 @@ def validate_native_policy(value: Any, profile: str, *, backend: str = 'model-ro
             if not (isinstance(consent, dict) and type(consent.get('schema')) is int and consent.get('additional_cost') is True
                     and consent == make_slot_continuation_consent(profile, slot, chain, backend=backend)):
                 raise ValueError('native continuation consent is invalid')
-        result[slot] = {'mode': row['mode'], 'chain': chain, 'consent': row['consent']}
-    return {'schema': 2, 'fallbacks': result}
+    if schema == ns.CUSTOM_BLOCK_SCHEMA:
+        ns.validate_custom_fallbacks(profile, backend, value['custom_fallbacks'])
+    return copy.deepcopy(value)  # a read does not reconstruct/reorder the stored entries
 
 
 def slot_continuation_chain(parsed: Mapping[str, Any], slot: str) -> list[dict[str, str]]:
-    """The spare models one slot may continue on. A custom slot has none (spares are built-in only)."""
-    row = parsed['fallbacks'].get(slot)
+    """Select only this slot's chain from the validated block; absence is OFF."""
+    entries = parsed.get('custom_fallbacks', {}) if is_custom_slot(slot) else parsed['fallbacks']
+    row = entries.get(slot)
     return list(row['chain']) if row is not None and row['mode'] == 'custom' else []
 
 
@@ -192,13 +198,13 @@ def _settings(config: Mapping[str, Any], name: str, default: Any) -> Any:
     return backends.get(name, default)
 
 
-def resolve_slot_route(home: Path, service: Any, slot: str) -> tuple[dict[str, Any], dict[str, Any], str]:
+def resolve_slot_route(home: Path, service: Any, slot: str, *, custom_spares: bool = False) -> tuple[dict[str, Any], dict[str, Any], str]:
     """One slot's current route for this origin: (route, route config, origin profile). No writes."""
     from agent.safe_worker_policy import worker_config_snapshot
     if worker_config_snapshot() is not None:
         raise ValueError('managed workers are unsupported')
     profile = _origin(home, service)
-    route_config = service.native_route_config(profile)
+    route_config = service.native_route_config(profile, custom_spares=True) if custom_spares else service.native_route_config(profile)
     if route_config.get('enabled') is not True:
         raise ValueError('routing is disabled')
     # A custom slot is known only while it is defined in the store this config was read from.
@@ -275,17 +281,25 @@ if DelegationProvider is not None:
                     from .advise_guard import advisor_call_active
                     if not advisor_call_active(self.home, task.get('goal')):
                         raise _AdvisorOnly()
-                route, route_config, profile = resolve_slot_route(self.home, self.service_factory(), slot)
+                service = self.service_factory()
+                policy = _settings(config, self.name, None)
+                custom_entries = policy.get('custom_fallbacks') if isinstance(policy, dict) else None
+                needs_definition = is_custom_slot(slot) and isinstance(custom_entries, dict) and slot in custom_entries
+                route, route_config, profile = resolve_slot_route(self.home, service, slot, custom_spares=needs_definition)
                 budget = task.get('total_timeout_seconds', route_config['slot_timeout_seconds'][slot])
                 if not _timeout(budget):
                     raise ValueError('invalid total runtime')
                 from .native_watchdog import verify_routed_binding
                 if not verify_routed_binding(self.home, task.get('goal'), slot, budget):
                     raise ValueError('native watchdog dispatch binding unavailable')
-                policy = _settings(config, self.name, None)
                 chain = []
                 if policy is not None:
-                    chain = slot_continuation_chain(validate_native_policy(policy, profile, backend=self.name), slot)
+                    parsed = validate_native_policy(policy, profile, backend=self.name)
+                    chain = slot_continuation_chain(parsed, slot)
+                    if is_custom_slot(slot) and chain:
+                        if (parsed['custom_fallbacks'][slot]['definition_ref'] != route_config['custom_definition_refs'].get(slot)
+                                or service._store_file_digest() != route_config['custom_store_sha256']):
+                            raise ValueError('custom slot spare consent has expired; renew or revoke it')
                 return {'provider': route['provider'], 'model': route['model'], 'reasoning_effort': route['reasoning'],
                         'label': slot, 'fallback_providers': chain}
             except _AdvisorOnly as exc:

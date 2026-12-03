@@ -279,6 +279,28 @@ def test_real_supported_config_writer_in_an_isolated_installed_home(tmp_path, mo
     assert after['unrelated'] == {'keep': 'exact-fixture'}
     assert not service.store_path.exists()
 
+    # Exercise v3 through the genuine installed-package detector and Hermes config-set writer.
+    plan = service.custom_slots_preview({'expected_revision': 0, 'custom_slots': [
+        {'id': 'custom:qa', 'label': 'QA', 'description': 'Check fixture output.'}]})
+    revision = service.apply(plan['plan_id'])['revision']
+    store_bytes = service.store_path.read_bytes()
+    v2 = get_path(after, ns.KEY_POLICY)
+    on = {'mode': 'custom', 'chain': [{'provider': 'fixture', 'model': 'spare'}]}
+    for item in (on, {'mode': 'off', 'chain': []}):
+        dto = native_service.status(service, 'default')
+        assert dto['custom_slot_policy_supported'] is True
+        request = {'partial_save_schema': 1, 'custom_slot_policy_schema': 1, 'expected_revision': revision,
+                   'updates': [{'profile': 'default', 'expected_digest': dto['digest'],
+                                'custom_slot_policy_patch': {'custom:qa': item}, 'allow_additional_cost': item == on}]}
+        assert service.apply(service.delegation_preview(request)['plan_id'])['status'] == 'applied'
+        observed = yaml.safe_load((home / 'config.yaml').read_text())
+        block = get_path(observed, ns.KEY_POLICY)
+        assert isinstance(block, dict) and isinstance(v2, dict)
+        assert block['schema'] == (3 if item == on else 2) and block['fallbacks'] == v2['fallbacks']
+        assert native_service.status(service, 'default')['custom_slot_policy']['custom:qa'] == item
+        assert observed['unrelated'] == after['unrelated'] and service.store_path.read_bytes() == store_bytes
+    assert block == v2
+
 
 def test_managed_overlay_is_sanitized_readonly(fixture, monkeypatch):
     service, calls, _ = fixture

@@ -34,22 +34,27 @@ const declarations = Object.fromEntries([...slotIds, ...customSlots.map(item => 
   ? { follow: 'custom', custom: route('sample-lab', 'sample-pro-reasoner', 'high') }
   : { follow: 'main', custom: null }]))
 const slotPolicy = Object.fromEntries(slotIds.map(id => [id, id === 'code-complex'
-  ? { mode: 'custom', chain: [{ provider: 'sample-lab', model: 'sample-flash' }] }
+  ? { mode: 'custom', chain: [{ provider: 'sample-lab', model: 'sample-flash' }, { provider: 'sample-lab', model: 'sample-mini' }, { provider: 'fixture-cloud', model: 'fixture-small-2' }] }
   : { mode: 'off', chain: [] }]))
 const profile = name => ({ name, models: structuredClone(models), actual_models: structuredClone(models),
   slots: { schema: 1, capable: true, stored: ['design'], declarations: structuredClone(declarations) },
-  routing: { enabled: name !== 'writer', slots: { design: structuredClone(declarations.design) } },
+  routing: { enabled: true, slots: { design: structuredClone(declarations.design) } },
   drift: [],
   native_delegation: { schema: 1, supported: true, editable: true, backend: 'model-router', digest: 'a'.repeat(64),
-    slot_policy_supported: true, policy_schema: 2, auto_policy_schema: 0, slot_policy: structuredClone(slotPolicy), auto_slot_policy: Object.fromEntries(slotIds.map(id => [id, { mode: 'off', chain: [] }])),
+    slot_policy_supported: true, policy_schema: 3, auto_policy_schema: 0, slot_policy: structuredClone(slotPolicy), auto_slot_policy: Object.fromEntries(slotIds.map(id => [id, { mode: 'off', chain: [] }])),
+    custom_slot_policy_supported: true, custom_policy_schema: 1,
+    custom_slot_policy: Object.fromEntries(customSlots.map(item => [item.id, { mode: 'off', chain: [] }])), auto_custom_slot_policy: {},
+    custom_row_digests: Object.fromEntries(['model-router', 'model-router-auto'].map((backend, index) => [backend,
+      Object.fromEntries(customSlots.map(item => [item.id, String(index + 3).repeat(64)]))])),
     auto_supported: true,
     profile_routes: { profiles: [], default: null }, role_intro_inheritance: { schema: 1, supported: true, code_identity: 'e'.repeat(64), activation: 'new_session_or_supported_rebuild' }, warnings: [] },
   role_intro: { schema: 1, state: 'available', default_description: 'Invented role text', default_source: 'profile_metadata', description_auto: false, digest: 'f'.repeat(64) } })
-const status = { revision: 7, current_profile: 'default', recent_apply: null,
+const status = { revision: 7, partial_save_schema: 1, store_sha256: '7'.repeat(64), current_profile: 'default', recent_apply: null,
   slot_capabilities: { schema: 1, slots: slotIds, purposes: { plan: 'design', implementation: 'code-complex', mechanical: 'code-simple', 'preliminary-review': 'verify-simple', 'semantic-final': 'verify-complex', 'independent-review': 'verify-complex', 'computer-use': 'computer-use', advise: 'advise' }, follows: ['main', 'custom'], blocking_profiles: [],
-    custom_slots_supported: true, custom_slot_limit: 4, custom_slots: structuredClone(customSlots) },
+    custom_slots_supported: true, custom_slot_policy_schema: 1, builtin_v3_batch_schema: 1, unified_save_schema: 1,
+    custom_slot_limit: 4, custom_slots: structuredClone(customSlots) },
   readiness_context: { schema: 1, base_identity: 'd'.repeat(64), source_profile: 'default', release: null },
-  profiles: ['default', 'writer', LONG].map(profile) }
+  profiles: ['default', 'writer', LONG, 'planner', 'editor', 'artist', 'analyst', 'critic', 'researcher', 'curator', 'builder'].map(profile) }
 const caps = names => Object.fromEntries(names.map(name => [name, { fast: false, reasoning: !name.includes('mini') }]))
 const catalog = owner => ({ provider: 'fixture-cloud', model: 'fixture-small-2', providers: [
   { slug: 'fixture-cloud', name: 'Fixture Cloud', authenticated: true, is_current: true,
@@ -57,8 +62,9 @@ const catalog = owner => ({ provider: 'fixture-cloud', model: 'fixture-small-2',
     capabilities: caps(['fixture-large-2-preview-with-a-very-long-identifier-900k', 'fixture-large-2', 'fixture-small-2', 'fixture-small-2-fast', owner + '-only-model']) },
   { slug: 'sample-lab', name: 'Sample Lab', authenticated: true, models: ['sample-pro-reasoner', 'sample-flash', 'sample-mini'], capabilities: caps(['sample-pro-reasoner', 'sample-flash', 'sample-mini']) }
 ] })
-const data = { actions: [], catalogReads: [], fail: false }
+const data = { actions: [], catalogReads: [], fail: false, plans: new Map() }
 window.fixture = data
+window.fixtureStatus = () => structuredClone(status)
 const reply = value => ({ code: 0, output: 'MODEL_ROUTER_JSON:' + JSON.stringify(value) + '\n' })
 window.fixtureRequest = async (method, params) => {
   if (method === 'model.options') {
@@ -70,11 +76,46 @@ window.fixtureRequest = async (method, params) => {
   const index = params.argv.indexOf('model-router'), operation = params.argv[index + 1]
   data.actions.push({ operation, body: JSON.parse(params.argv.at(-1)) })
   if (operation === 'status') return reply(structuredClone(status))
-  if (operation === 'preview' || operation === 'delegation-preview') return reply({ plan_id: 'fixture-plan-' + data.actions.length, changes: [], warnings: [] })
+  if (operation === 'preview' || operation === 'delegation-preview' || operation === 'fallback-preview') {
+    const plan_id = 'fixture-plan-' + data.actions.length
+    data.plans.set(plan_id, { operation, body: JSON.parse(params.argv.at(-1)) })
+    return reply({ plan_id, changes: [], warnings: [] })
+  }
   if (operation === 'custom-slots-preview') return reply({ plan_id: 'fixture-plan-' + data.actions.length, warnings: [],
     changes: [{ profile: '*', field: 'custom_slots' }, { profile: 'writer', field: 'routing.slots', before: { 'custom:3d-graphics': { follow: 'main', custom: null } }, after: null }] })
-  // Nothing is written anywhere: the receipt is invented so the save chain can be watched end to end.
-  if (operation === 'apply') return reply({ status: 'applied', revision: status.revision })
+  // In-memory synthetic persistence only: no native writer, account, model call or file write.
+  if (operation === 'apply') {
+    const { plan_id } = JSON.parse(params.argv.at(-1))
+    const plan = data.plans.get(plan_id)
+    if (!plan) throw new Error('unknown synthetic plan')
+    data.plans.delete(plan_id)
+    const body = plan.body
+    if (plan.operation === 'delegation-preview') {
+      for (const update of body.updates) {
+        const row = status.profiles.find(row => row.name === update.profile)
+        const dto = row.native_delegation
+        const method = update.backend || dto.backend
+        if (update.backend) dto.backend = method
+        const policyKey = method === 'model-router-auto' ? 'auto_slot_policy' : 'slot_policy'
+        if (update.slot_policy) dto[policyKey] = structuredClone(update.slot_policy)
+        if (update.slot_policy_patch) Object.assign(dto[policyKey], structuredClone(update.slot_policy_patch))
+        const customKey = method === 'model-router-auto' ? 'auto_custom_slot_policy' : 'custom_slot_policy'
+        if (update.custom_slot_policy_patch) Object.assign(dto[customKey], structuredClone(update.custom_slot_policy_patch))
+      }
+    } else if (plan.operation === 'preview') {
+      for (const row of status.profiles) {
+        if ((body.model_targets || []).includes(row.name) && body.models) {
+          Object.assign(row.models, structuredClone(body.models)); Object.assign(row.actual_models, structuredClone(body.models))
+        }
+        if ((body.routing_targets || []).includes(row.name) && body.routing?.slots) {
+          Object.assign(row.routing.slots, structuredClone(body.routing.slots)); Object.assign(row.slots.declarations, structuredClone(body.routing.slots))
+        }
+      }
+      status.revision++
+      status.store_sha256 = status.revision.toString(16).padStart(64, '0')
+    }
+    return reply({ status: 'applied', plan_id, revision: status.revision, store_sha256: status.store_sha256 })
+  }
   throw new Error('forbidden synthetic operation: ' + operation)
 }
 window.fixtureRoutes = () => status.profiles.map(row => ({ mode: 'local', connectionId: 'local', profile: row.name, targetProfile: row.name, ...(row.name === 'default' ? { primary: true } : {}) }))

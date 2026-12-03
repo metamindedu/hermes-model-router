@@ -19,7 +19,7 @@ test('a spare model ID may end in one bracketed variant tag, nothing looser', ()
   const check = new Function(`${body}; return nativePolicyEntryError`)()
   const policy = model => ({ mode: 'custom', chain: [{ provider: 'claude-subscription', model }] })
   for (const model of ['claude-opus-5-5[1m]', 'vendor/model:tag[beta.2]', 'plain-model']) assert.equal(check(policy(model)), '', model)
-  for (const model of ['[1m]', 'model[]', 'model[1m]x', 'model[1m][2m]', 'model[1 m]', 'model]', 'model[1m']) assert.match(check(policy(model)), /제공자와 모델 ID/, model)
+  for (const model of ['[1m]', 'model[]', 'model[1m]x', 'model[1m][2m]', 'model[1 m]', 'model]', 'keep', 'KEEP', 'https://foo']) assert.match(check(policy(model)), /제공자와 모델 ID/, model)
 })
 
 test('status is read in pages, joined only when every page describes the same state', async () => {
@@ -59,6 +59,8 @@ test('status is read in pages, joined only when every page describes the same st
     revision: page => ({ ...page, revision: 8 }),
     installation: page => ({ ...page, readiness_context: { base_identity: 'y'.repeat(64) } }),
     'profile list': page => ({ ...page, profile_names: [...names, 'new'] }),
+    'custom definitions': page => ({ ...page, slot_capabilities: { schema: 1, custom_slots: [{ id: 'custom:x', label: 'X', description: 'x' }] } }),
+    'custom policy schema': page => ({ ...page, slot_capabilities: { schema: 1, custom_slot_policy_schema: 1 } }),
     'other rows': page => ({ ...page, profiles: [row('a'), row('b')] }),
     'empty page': page => ({ ...page, profiles: [], pending_profiles: ['b', 'c', 'd'] }),
     'lost profile': page => ({ ...page, pending_profiles: [] }),
@@ -120,17 +122,17 @@ test('native spare-model drafts are per slot only', () => {
   const policy = Object.fromEntries(ids.map(id => [id, { mode: 'off', chain: [] }]))
   const dto = { schema: 1, supported: true, digest: 'fake', backend: 'model-router', profile_routes: { profiles: [], default: null }, slot_policy: policy, auto_slot_policy: policy, policy_schema: 2 }
   const draft = api.copyNativeDelegationDraft(dto)
-  assert.deepEqual(Object.keys(draft).sort(), ['allowProfileAccess', 'autoSlotPolicy', 'backend', 'descriptionEdits', 'expectedDigest', 'profile_routes', 'slotPolicy'])
+  assert.deepEqual(Object.keys(draft).sort(), ['allowProfileAccess', 'autoCustomSlotPolicy', 'autoSlotPolicy', 'backend', 'customSlotPolicy', 'descriptionEdits', 'expectedDigest', 'profile_routes', 'slotPolicy'])
   draft.slotPolicy.design.mode = 'custom'
   assert.equal(dto.slot_policy.design.mode, 'off')
   assert.equal(draft.autoSlotPolicy.design.mode, 'off')
 })
 
-test('the advisor slot is the last and labelled with its own fixed limit; a slot has only its own fields', () => {
+test('the advisor slot is the last and labelled with its own target; a slot has only its own fields', () => {
   assert.deepEqual(api.TASK_SLOTS.map(slot => slot.id), ids)
   for (const slot of api.TASK_SLOTS) assert.deepEqual(Object.keys(slot).filter(key => !['id', 'label', 'description', 'limitLabel', 'fixedLimit'].includes(key)), [], slot.id)
   const advise = api.TASK_SLOTS.at(-1)
-  assert.equal(advise.limitLabel, '5분 고정 제한')
+  assert.equal(advise.limitLabel, '약 5분 목표')
   assert.equal(advise.fixedLimit, true)
   assert.match(advise.description, /ask_advisor/)
   assert.ok(api.TASK_SLOTS.slice(0, -1).every(slot => slot.limitLabel === undefined && slot.fixedLimit === undefined))

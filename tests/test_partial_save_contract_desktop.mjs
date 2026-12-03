@@ -183,7 +183,7 @@ test('every partial body carries the literal marker and only the changed parts',
   assert.deepEqual(cases['native-slot-spare-off-patch'].body.updates[0].allow_additional_cost, false)
   assert.deepEqual(cases['native-method-only'].body.updates.map(update => Object.keys(update).sort()),
     Array(3).fill(['allow_profile_access', 'backend', 'expected_digest', 'profile']))
-  assert.ok(cases['native-copy-all'].body.updates.every(update => update.slot_policy && update.backend))
+  assert.ok(cases['native-copy-all'].body.updates.every(update => update.backend))
   const routes = cases['profiles-routes-patch'].body.updates
   assert.ok(routes.every(update => !('profile_routes' in update) && update.profile_routes_patch.add?.[0]?.name === 'p2' && !('descriptions' in update.profile_routes_patch)))
   // The automatic target keeps its own (hidden) default.

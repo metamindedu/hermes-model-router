@@ -1027,7 +1027,7 @@ def test_advisor_interrupt_and_discarded_answers_keep_their_real_outcome(env, re
 
 def test_a_stale_waiting_advisor_row_does_not_block_later_binds(env, registry):
     from model_router import execution_roster
-    assert execution_roster._ADVISOR_WAIT_SECONDS == 420
+    assert execution_roster._ADVISOR_WAIT_SECONDS == 24 * 60 * 60
     r, _, _ = env
     advise_pre(r, 'lost')
     for row in r.rows.values():

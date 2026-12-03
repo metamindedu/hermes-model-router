@@ -1204,43 +1204,7 @@
             "profile": "default",
             "expected_digest": "digest:default",
             "backend": "model-router",
-            "allow_profile_access": false,
-            "slot_policy": {
-              "design": {
-                "mode": "custom",
-                "chain": [
-                  {
-                    "provider": "spare-service",
-                    "model": "copied-spare"
-                  }
-                ]
-              },
-              "code-complex": {
-                "mode": "off",
-                "chain": []
-              },
-              "code-simple": {
-                "mode": "off",
-                "chain": []
-              },
-              "verify-simple": {
-                "mode": "off",
-                "chain": []
-              },
-              "verify-complex": {
-                "mode": "off",
-                "chain": []
-              },
-              "computer-use": {
-                "mode": "off",
-                "chain": []
-              },
-              "advise": {
-                "mode": "off",
-                "chain": []
-              }
-            },
-            "allow_additional_cost": true
+            "allow_profile_access": false
           },
           {
             "profile": "p1",

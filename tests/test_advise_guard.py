@@ -658,3 +658,35 @@ def test_compaction_near_expiry_inherits_the_old_deadline(tmp_path, monkeypatch)
     clock['now'] = 86_401.0
     guard.on_post_compaction(session_id='later', old_session_id='old2')
     assert guard.bindings.sessions['later'] == 200_000.0
+
+
+# ---- no fixed five-minute cap ----------------------------------------------------------------
+
+def test_the_advisor_targets_five_minutes_without_a_hard_cap():
+    assert ag.ADVISE_TARGET_SECONDS == 300
+    assert ag.ADVISE_TIMEOUT_SECONDS == 0
+    assert ag.ADVISE_DEADLINE_FLOOR_SECONDS >= 60 * 60
+    description = ag.SCHEMA["description"]
+    assert "About five minutes is the target" in description
+    assert "no fixed five-minute cut-off" in description
+    assert "at most" not in description
+
+
+def test_the_advisor_installs_a_per_tool_deadline_floor_only_on_its_own_entry(monkeypatch):
+    import tools.registry as tr
+
+    handler = object()
+    entry = SimpleNamespace(handler=handler, deadline_floor=None)
+    monkeypatch.setattr(tr.registry, "get_entry", lambda name: entry if name == ag.TOOL_NAME else None)
+    assert ag._install_advisor_deadline_floor(handler) is True
+    assert entry.deadline_floor is ag.advisor_deadline_floor
+    assert entry.deadline_floor({}) == float(ag.ADVISE_DEADLINE_FLOOR_SECONDS)
+
+    other = SimpleNamespace(handle=handler, deadline_floor=None)
+    assert ag._install_advisor_deadline_floor(object()) is False
+
+
+def test_the_advisor_task_carries_no_plugin_total_timeout(tmp_path):
+    guard, _parent, calls = make_guard(tmp_path)
+    assert json.loads(guard.tool({'question': 'q'}, session_id='parent-1'))['status'] == 'ok'
+    assert calls[0]['tasks'][0]['total_timeout_seconds'] == 0

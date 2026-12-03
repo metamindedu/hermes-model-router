@@ -18,6 +18,8 @@
 
 각 슬롯 행에서 ‘기본 대화 모델과 같게’(`follow: main`) 또는 ‘직접 지정’(`follow: custom`)을 고른다. 설정한 적 없는 슬롯은 해당 프로필의 현재 Main 모델을 쓴다. `main`은 다음 실행에서 변경된 Main 모델을 따라가고, `custom`은 직접 지정한 모델을 유지한다.
 
+슬롯의 1번 예비 모델에는 **메인으로** 버튼이 있다. 누르면 1번 예비 모델이 그 슬롯의 메인 모델이 되고, 기존 메인 모델은 1번 예비 모델로 내려간다. 슬롯이 `follow: main`이었다면 `follow: custom`으로 바뀌며, 승격된 모델에는 기존 메인 모델의 추론 강도를 적용한다. 예비 모델 항목은 추론 강도를 저장하지 않으므로, 기존 메인 모델이 예비로 내려갈 때 그 추론 강도는 별도로 보존되지 않는다. 나머지 예비 모델의 순서는 그대로다.
+
 같은 행에 전체 실행 시간 제한을 **분**으로 입력한다. 빈칸이면 2시간(7200초), `0`이면 그 슬롯에 대한 플러그인 전체 시간 제한이 없다. 일반 위임·프로필 위임 시간은 별도다. 자세한 내용은 [[total-runtime-limits]]를 참고한다.
 
 ## 저장 형식
@@ -34,11 +36,11 @@
 
 ## 예비 모델과 자문
 
-`delegation.backends.model-router`와 `delegation.backends.model-router-auto`의 schema 2 블록은 각 내장 슬롯에 `{mode, chain, consent}`를 둔다. 동의는 프로필·백엔드·슬롯·정확한 체인에 묶인다. 사용자지정 슬롯은 예비 모델 없이 실행한다. [[fallback-boundaries]] 참고.
+`delegation.backends.model-router`와 `delegation.backends.model-router-auto`의 schema 2 블록은 각 내장 슬롯에 `{mode, chain, consent}`를 둔다. 동의는 프로필·백엔드·슬롯·정확한 체인에 묶인다. 업데이트된 설치는 schema 3 블록의 희소 `custom_fallbacks` 맵으로 사용자지정 슬롯의 예비 모델을 저장할 수 있다. 내장 `fallbacks`는 키·값·동의를 그대로 유지하며(설정 작성기가 키 순서나 공백을 정규화할 수 있음), 사용자지정 항목은 정의 스냅숏(`definition_ref`)과 비용 동의에 묶인다. 예비 모델 편집은 모델·슬롯·대화·보조 예비 모델과 함께 **모델·예비 설정 저장** 버튼 한 번으로 저장한다. 필요한 좁은 저장 단계를 순서대로 실행하고, 사용자지정 비용 동의는 앞 단계가 확인한 최종 저장소 상태에서 마지막에 발급한다. 내장 예비 체인의 일부를 삭제하거나 끌 때도 v3 블록의 미편집 사용자지정 행·동의는 보존한다. 대상별 코드·원래 기대값·정의와 설치 식별을 검증하며, 미지원 대상은 이름을 표시하고 해당 배치를 차단한다. 중간 실패·부분 반영·결과 불명 시 후속 단계를 실행하지 않고 저장된 단계와 미시작 단계를 구분한다. 여러 단계 전체가 단일 트랜잭션인 것은 아니다. 구형 설치는 v3 블록을 읽지 못하므로 모든 대상부터 업데이트한다. [[fallback-boundaries]] 참고.
 
 `advise` 슬롯은 위임이 아니라 자문이다. 일하는 에이전트가 `ask_advisor(question, context)`를 부르면 같은 도구 호출 안에서 답을 받아 이어서 일한다.
 
-- **동기 실행:** 일반 `delegate_task`는 최상위에서 항상 백그라운드로 돈다. 도구는 코어 `delegate_task(background=False)`를 등록된 `tool_execution` 미들웨어 체인(`run_tool_execution_middleware`)을 거쳐 직접 부르므로 실행 시간 제한·Fast 상속 등은 일반 위임과 같게 적용된다. 자식 하나, 실행 시간 300초, 출력 스키마(`recommendation`·`reasons`·`risks`·`confidence`)로 묶는다. 반복 횟수는 코어가 호출자 값을 무시하므로 `delegation.max_iterations`를 따른다. 질문은 목표(goal)가 아니라 컨텍스트에 넣어 `{user_id}`·`<my-button>` 같은 토큰도 코어 배치 검사를 통과한다.
+- **동기 실행:** 일반 `delegate_task`는 최상위에서 항상 백그라운드로 돈다. 도구는 코어 `delegate_task(background=False)`를 등록된 `tool_execution` 미들웨어 체인(`run_tool_execution_middleware`)을 거쳐 직접 부르므로 실행 시간 제한·Fast 상속 등은 일반 위임과 같게 적용된다. 자식 하나, 실행 시간은 약 5분을 목표로 하되 고정 5분 상한을 두지 않는다. 자문 호출에는 플러그인 전체 제한을 걸지 않고, 호스트 일반 도구 deadline은 도구별 deadline floor로 연장한다. 출력 스키마(`recommendation`·`reasons`·`risks`·`confidence`)로 묶는다. 반복 횟수는 코어가 호출자 값을 무시하므로 `delegation.max_iterations`를 따른다. 질문은 목표(goal)가 아니라 컨텍스트에 넣어 `{user_id}`·`<my-button>` 같은 토큰도 코어 배치 검사를 통과한다.
 - **읽기 전용:** `subagent_start`에서 이 호출의 goal과 부모 세션이 정확히 같은 자식, 그리고 goal이 조언 표식(`Advisor consultation <nonce>.`)으로 시작하는 모든 자식의 세션·서브에이전트 id를 묶고, `pre_tool_call` 훅이 그 세션의 `read_file`·`search_files`·`web_search`·`web_extract`·`skill_view`·`skills_list`·`vision_analyze` 외 모든 도구를 막는다. 압축으로 세션 id가 바뀌면 `post_compaction`으로 따라간다. 도구 호출은 세션 id 또는 task id(자식의 task id는 서브에이전트 id이며 바뀌지 않는다)로 판별한다. 그 자식에 대한 `delegate_task(action='continue')`도 공백이 섞인 id까지 막는다. 가드 자체의 내부 오류는 호스트 동작과 관계없이 차단으로 처리한다. 바인딩은 플러그인 모듈 밖의 프로세스 단위 저장소에 프로필별로 두므로 설치·활성화·업데이트·자동 적용에 따른 플러그인 재로드 뒤에도 유지된다. 언로드와 재등록 사이의 순간과 플러그인 비활성화는 보호 범위 밖이다.
 - **묶지 못하면 버린다:** 자식이 시작됐는데 세션 id를 받지 못했거나, 둘 이상이 시작됐거나, 묶인 시작 없이 결과가 돌아오면 답을 버리고 `guard_unbound`로 거절한다.
 - **`delegate_task`로는 못 보낸다:** 목적 enum에는 `advise`가 있지만(코어가 enum 밖 값을 거절하므로), 라우트는 진행 중인 `ask_advisor` 호출의 바로 그 goal에만 열린다. 그 밖에서는 `purpose advise runs only through the ask_advisor tool`로 거절한다.

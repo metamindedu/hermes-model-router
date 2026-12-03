@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextvars
 from dataclasses import dataclass, field
+from importlib import import_module
 import json
 import logging
 import math
@@ -33,11 +34,27 @@ _ACTIVE_DISPATCH: contextvars.ContextVar["_DispatchBinding | None"] = contextvar
 AUTO_ROUTING_SUPPORTED = True
 
 
+def _subagent_module(name: str, legacy: str):
+    """Use the pre-0.23.6 path only when the relocated module itself is absent."""
+    current = f'agent.subagents.{name}'
+    try:
+        return import_module(current)
+    except ModuleNotFoundError as exc:
+        if exc.name not in ('agent.subagents', current):
+            raise  # A missing dependency is not evidence of an older host.
+    return import_module(legacy)
+
+
+def _subagent_registry():
+    return _subagent_module('registry', 'tools.delegate_tool_registry')
+
+
 def _dispatch_backend(parent: Any) -> str:
     from agent.delegation_backends import pinned_backend
     from agent.delegation_registry import configured_backend
-    from tools.delegate_tool_config import _load_config
-    return pinned_backend(parent) or configured_backend(_load_config())
+    return pinned_backend(parent) or configured_backend(
+        _subagent_module('config', 'tools.delegate_tool_config')._load_config()
+    )
 
 
 def _routed_policies(home: Path, args: Mapping[str, Any], backend: str = 'model-router', ordinary_total: int | float = 0) -> dict[str, tuple[str, int | float]]:
@@ -127,9 +144,7 @@ def _get_active_parent() -> Any:
 
 
 def _delegate_task(**kwargs: Any) -> Any:
-    from tools.delegate_tool import delegate_task
-
-    return delegate_task(**kwargs)
+    return _subagent_module('spawn', 'tools.delegate_tool').delegate_task(**kwargs)
 
 
 def _valid_nonnegative_number(value: Any) -> bool:

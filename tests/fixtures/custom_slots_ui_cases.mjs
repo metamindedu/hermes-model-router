@@ -116,14 +116,16 @@ test('B3 unreadable -> readable transition keeps hooks stable', async () => {
   assert.ok($('#custom-slot-0-label'))
   await m.close()
 })
-test('C1 stale draft dropped when the stored definitions change', async () => {
+test('C1 stored definitions changing invalidates preview but preserves the unsaved draft', async () => {
   const m = await mount(status(7, [threeD]))
   await click('#custom-slot-add'); await type('#custom-slot-1-id', 'video'); await type('#custom-slot-1-label', '영상')
   assert.ok($('#custom-slot-reset'), 'editing')
   await m.render(status(8, [threeD, writing]))
-  assert.equal($('#custom-slot-reset') === null, true, 'draft should be dropped')
-  assert.equal($('#custom-slot-1-label').value, writing.label)
-  assert.equal($('#custom-slot-1-id') === null, true, 'stored row has no id field')
+  assert.ok($('#custom-slot-reset'), 'unsaved input must remain explicit')
+  assert.equal($('#custom-slot-1-label').value, '영상')
+  assert.equal($('#custom-slot-1-id').value, 'video')
+  assert.match($('#custom-slots-message').textContent, /초안은 유지했습니다/)
+  assert.equal(m.calls.length, 0)
   await m.close()
 })
 test('C2 preview dropped when the revision changes (same definitions)', async () => {
@@ -131,8 +133,11 @@ test('C2 preview dropped when the revision changes (same definitions)', async ()
   await type('#custom-slot-0-label', '3D 작업'); await click('#custom-slots-check')
   assert.ok($('#custom-slots-apply'))
   await m.render(status(8, [threeD]))
-  assert.equal($('#custom-slots-apply') === null, true, 'preview should be dropped'); assert.equal($('#custom-slot-reset') === null, true)
-  assert.equal($('#custom-slot-0-label').value, threeD.label)
+  assert.equal($('#custom-slots-apply') === null, true, 'old preview must not survive a new revision'); assert.ok($('#custom-slot-reset'))
+  assert.equal($('#custom-slot-0-label').value, '3D 작업')
+  await click('#custom-slots-check')
+  assert.equal(m.calls.at(-1).body.expected_revision, 8, 'a new explicit preview uses the current revision')
+  assert.equal(m.calls.some(call => call.path === '/apply'), false)
   await m.close()
 })
 test('C3 same status object re-rendered keeps the draft', async () => {
@@ -157,9 +162,11 @@ test('C5 a check in flight while the status reloads (race)', async () => {
   const el = $('#custom-slots-check'); await React.act(async () => { el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
   await m.render(status(8, [threeD, writing]))
   await React.act(async () => { release(); await sleep(5) }); await tick()
-  // The late plan belonged to the dropped draft: no preview, the reloaded definitions shown.
+  // The late plan belongs to the previous revision, not permission to discard or save the draft.
   assert.equal($('#custom-slots-apply') === null, true)
-  assert.equal(document.querySelectorAll('article').length, 2)
+  assert.equal(document.querySelectorAll('article').length, 1)
+  assert.equal($('#custom-slot-0-label').value, '3D 작업')
+  assert.equal(m.calls.some(call => call.path === '/apply'), false)
   await m.close()
 })
 test('E1 with no saved custom slots the section is editable and adds a slot', async () => {

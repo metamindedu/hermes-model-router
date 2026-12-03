@@ -244,12 +244,12 @@ test('the page shows one minute field per task slot; a slot without its own limi
   const advise = h.byId('slot-timeout-advise')
   assert.equal(advise.type, 'div')
   assert.equal(advise.props.onChange, undefined)
-  assert.match(text(advise), /5분 고정/)
+  assert.match(text(advise), /약 5분 목표/)
   const copy = text(h.tree)
   for (const phrase of [
     '작업별 실행 시간 제한', '작업 슬롯별 제한', '비우면 2시간 (기본값) · 0은 제한 없음', '기본값(2시간)이 적용되고',
     '다른 제한은 그대로 유지', '중단을 요청하지만', '실제로 멈추기까지 시간이 걸릴', '작업을 시작할 때의 설정',
-    '응답 대기나 반복 횟수', '모델·라우팅·폴백 적용 대상과는 독립적', '조언 슬롯은 호출마다 5분으로 고정'
+    '응답 대기나 반복 횟수', '모델·라우팅·폴백 적용 대상과는 독립적', '조언 슬롯은 약 5분을 목표로 하며'
   ]) assert.ok(copy.includes(phrase), `missing UI explanation: ${phrase}`)
   assert.doesNotMatch(copy, /Heavy|Light|짧은 작업 제한|긴 작업 제한|짧은 작업 슬롯|긴 작업 슬롯/)
   // The minute fields are the ordinary limit and one per editable slot, nothing else.

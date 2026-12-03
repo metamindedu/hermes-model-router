@@ -20,6 +20,7 @@ from typing import Any
 from . import effective_config, native_settings as ns
 
 AUTO_ROUTING_SUPPORTED = True
+CUSTOM_SLOT_POLICY_SCHEMA = 1
 
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _BACKEND = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
@@ -85,6 +86,21 @@ def _code_signature(service, profile: str) -> str | None:
 
 
 def _auto_code_signature(service, profile: str, code: str | None) -> str | None:
+    names = ('native_delegation', 'native_watchdog', 'native_settings', 'native_service', 'config_writer')
+    return _feature_code_signature(service, profile, code, names, 'AUTO_ROUTING_SUPPORTED', True)
+
+
+def _custom_policy_code_signature(service, profile: str, code: str | None) -> str | None:
+    # Custom-slot policies are per profile; every target must carry the exact v3 reader/writer
+    # bytes. The shared definitions are validated at preview time.
+    if code is None or not service._slot_capable(profile):
+        return None
+    names = ('native_delegation', 'native_settings', 'native_service', 'service')
+    return _feature_code_signature(service, profile, code, names, 'CUSTOM_SLOT_POLICY_SCHEMA',
+                                   CUSTOM_SLOT_POLICY_SCHEMA, known_source=True)
+
+
+def _feature_code_signature(service, profile, code, names, marker, expected, *, known_source=False):
     """Feature-specific installed code declaration, never importing foreign modules.
 
     General native support also accepts pre-auto packages. Require the coordinated
@@ -95,7 +111,6 @@ def _auto_code_signature(service, profile: str, code: str | None) -> str | None:
     if code is None:
         return None
     root = service._profile_home(profile) / 'plugins/model-router/model_router'
-    names = ('native_delegation', 'native_watchdog', 'native_settings', 'native_service', 'config_writer')
     suffixes = tuple(set((*BYTECODE_SUFFIXES, *EXTENSION_SUFFIXES, '.pyd')))
     def shadowed(stem):
         return any(item.name == stem or (item.name.startswith(stem + '.') and item.name.endswith(suffixes))
@@ -107,12 +122,17 @@ def _auto_code_signature(service, profile: str, code: str | None) -> str | None:
             if not _safe_path(path) or not path.is_file() or path.stat().st_size > 256 * 1024 or shadowed(name):
                 return None
             data = path.read_bytes()
+            if known_source:
+                # A version string or a marker pasted into a legacy reader is not sufficient.
+                reference = Path(__file__).with_name(name + '.py').read_bytes()
+                if data.replace(b'\r\n', b'\n') != reference.replace(b'\r\n', b'\n'):
+                    return None
             tree = ast.parse(data.decode('utf-8-sig'))
             markers = [node for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign))
-                       and any(isinstance(target, ast.Name) and target.id == 'AUTO_ROUTING_SUPPORTED'
+                       and any(isinstance(target, ast.Name) and target.id == marker
                                for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))]
             if (len(markers) != 1 or not isinstance(markers[0].value, ast.Constant)
-                    or markers[0].value.value is not True):
+                    or type(markers[0].value.value) is not type(expected) or markers[0].value.value != expected):
                 return None
             payloads.append(data)
         for name, data in zip(names, payloads):
@@ -182,7 +202,44 @@ def read_snapshot(service, profile):
     return effective_config.read_native_delegation_settings(service._profile_home(profile))
 
 
-def _plain(snapshot, profile, names):
+def _v3(block):
+    return isinstance(block, dict) and type(block.get('schema')) is int and block['schema'] == ns.CUSTOM_BLOCK_SCHEMA
+
+
+def _builtin_v3_changed(service, record) -> bool:
+    """True when a v3 record changes its built-in slot policy, not just custom_fallbacks."""
+    profile = record["profile"]
+    backend = record["after"].get(ns.KEY_BACKEND) or record["before"].get(ns.KEY_BACKEND)
+    try:
+        _, _, refs = service._custom_slot_snapshot()
+    except Exception:
+        return True
+    def builtins(block):
+        if block is None:
+            return None
+        try:
+            return ns.read_policy(profile, block, backend=backend, definition_refs=refs).get("slot_policy")
+        except Exception:
+            # A block this reader cannot normalize is treated as a real built-in change.
+            return {k: v for k, v in block.items() if k != "custom_fallbacks"} if isinstance(block, dict) else block
+    for key in (ns.KEY_POLICY, ns.KEY_AUTO_POLICY):
+        before, after = record["before"][key], record["after"][key]
+        if not (_v3(before) or _v3(after)):
+            continue
+        if builtins(before) != builtins(after):
+            return True
+    return False
+
+
+def _native_digest(snapshot, profile, code, auto_code, role_code, custom_code, store_sha):
+    from .service import _digest
+    binding = {"snapshot": snapshot.cas_digest, "code": code, "auto_code": auto_code, "role_code": role_code, "profile": profile}
+    if custom_code is not None:
+        binding.update(custom_code=custom_code, custom_store_sha256=store_sha)
+    return _digest(binding)
+
+
+def _plain(snapshot, profile, names, *, definition_refs=None):
     if snapshot.warnings or snapshot.managed_keys or not snapshot.effective_available:
         raise ValueError("native delegation is managed or unavailable")
     if any(snapshot.raw(key) != snapshot.effective(key) for key in ns.KEYS):
@@ -192,7 +249,13 @@ def _plain(snapshot, profile, names):
         backend = "default"
     if not isinstance(backend, str) or not _BACKEND.fullmatch(backend):
         raise ValueError("unsupported backend declaration")
-    policy = ns.read_policy(profile, snapshot.raw(ns.KEY_POLICY))
+    # Python equates True and 1. A v3 consent must agree type-for-type with its effective value.
+    from .service import _digest
+    for key in (ns.KEY_POLICY, ns.KEY_AUTO_POLICY):
+        raw = snapshot.raw(key)
+        if _v3(raw) and _digest(raw) != _digest(snapshot.effective(key)):
+            raise ValueError("effective custom slot consent differs from stored consent")
+    policy = ns.read_policy(profile, snapshot.raw(ns.KEY_POLICY), definition_refs=definition_refs)
     profiles = snapshot.raw(ns.KEY_PROFILES)
     if profiles is None:
         profiles = {"profiles": [], "default": None}
@@ -202,34 +265,64 @@ def _plain(snapshot, profile, names):
         declared = profiles.get("profiles") if isinstance(profiles, dict) else None
         declared_names = [row.get("name") for row in declared if isinstance(row, dict)] if isinstance(declared, list) else []
         profiles = ns.validate_profiles_block(profiles, declared_names)
-    auto_policy = ns.read_policy(profile, snapshot.raw(ns.KEY_AUTO_POLICY), backend="model-router-auto")
-    # Each policy is a view: the stored schema (0 none, 2 per slot) and the per-slot form.
+    auto_policy = ns.read_policy(profile, snapshot.raw(ns.KEY_AUTO_POLICY), backend="model-router-auto", definition_refs=definition_refs)
+    # Each policy is a view: the stored schema (0 absent, 2 built-ins, 3 with custom spares) and the per-slot form.
     return backend, policy, profiles, auto_policy
 
 
-def status(service, profile: str) -> dict[str, Any]:
+def status(service, profile: str, *, display_store=...) -> dict[str, Any]:
     code = service._native_delegation_code_signature(profile)
     role_code = _role_intro_code_signature(service, profile, code)
     result = {"schema": 1, "supported": code is not None, "editable": False, "backend": "unavailable",
               "role_intro_inheritance": {"schema": 1, "supported": role_code is not None, "code_identity": role_code, "activation": "new_session_or_supported_rebuild"},
               "digest": "",
               "profile_routes": {"profiles": [], "default": None}, "auto_supported": False, "warnings": [],
-              # Spare models per task slot; policy_schema says what is stored (0 none, 2 per slot).
+              # policy_schema says what is stored (0 absent, 2 built-ins, 3 with custom spares).
               "slot_policy": ns.default_slot_policy(), "auto_slot_policy": ns.default_slot_policy(),
-              "policy_schema": 0, "auto_policy_schema": 0, "slot_policy_supported": False}
+              "policy_schema": 0, "auto_policy_schema": 0, "slot_policy_supported": False,
+              "custom_slot_policy_supported": False, "custom_policy_schema": 0,
+              "custom_slot_policy": {}, "auto_custom_slot_policy": {}}
     try:
         names = inventory(service)
         if profile not in names:
             raise ValueError("unsafe profile")
         snapshot = service._read_native_delegation_snapshot(profile)
-        backend, policy, profiles, auto_policy = _plain(snapshot, profile, names)
+        # Even an invalid v3 block is not OFF. Only show safe ids, without a chain, if the
+        # subsequent validation fails; never expose raw rows, definition refs or consent.
+        for key, field in ((ns.KEY_POLICY, "custom_slot_policy"), (ns.KEY_AUTO_POLICY, "auto_custom_slot_policy")):
+            block = snapshot.raw(key)
+            if _v3(block) and isinstance(block.get("custom_fallbacks"), dict):
+                result[field] = {slot: {"mode": "custom"} for slot in block["custom_fallbacks"] if ns.is_custom_slot(slot)}
+        custom_code = _custom_policy_code_signature(service, profile, code)
+        store_sha, refs = None, {}
+        if custom_code is not None or result["custom_slot_policy"] or result["auto_custom_slot_policy"]:
+            current, store_sha, refs = service._custom_slot_snapshot()
+            # The root labels/revision shown to the user and this row's consent baseline must
+            # describe the very same store; an interleaved definition edit is not a new grant.
+            if display_store is not ... and current != display_store:
+                raise ValueError("displayed custom slot definitions changed")
+        backend, policy, profiles, auto_policy = _plain(snapshot, profile, names, definition_refs=refs)
+        # Compare validated raw grants rather than the redacted projection: two expired
+        # approvals can display identically while carrying different consent.
+        if custom_code is not None:
+            from .service import _digest
+            result["custom_row_digests"] = {}
+            for method, key in (("model-router", ns.KEY_POLICY), ("model-router-auto", ns.KEY_AUTO_POLICY)):
+                raw = (snapshot.raw(key) or {}).get("custom_fallbacks", {})
+                result["custom_row_digests"][method] = {
+                    slot: _digest([profile, method, slot, raw.get(slot)]) for slot in refs}
         auto_code = _auto_code_signature(service, profile, code)
-        from .service import _digest
+        for field, view in (("custom_slot_policy", policy), ("auto_custom_slot_policy", auto_policy)):
+            result[field] = {**{slot: {"mode": "off", "chain": []} for slot in refs}, **view.get("custom_slot_policy", {})}
+            if any("chain" not in row for row in result[field].values()):
+                result["warnings"].append(field + "_definition_expired")
         result.update(backend=backend, profile_routes=profiles, auto_supported=auto_code is not None,
                       slot_policy=policy["slot_policy"], auto_slot_policy=auto_policy["slot_policy"],
                       policy_schema=policy["schema"], auto_policy_schema=auto_policy["schema"],
                       slot_policy_supported=code is not None and service._slot_capable(profile),
-                      digest=_digest({"snapshot": snapshot.cas_digest, "code": code, "auto_code": auto_code, "role_code": role_code, "profile": profile}),
+                      custom_slot_policy_supported=custom_code is not None,
+                      custom_policy_schema=CUSTOM_SLOT_POLICY_SCHEMA if custom_code is not None else 0,
+                      digest=_native_digest(snapshot, profile, code, auto_code, role_code, custom_code, store_sha),
                       editable=code is not None)
         if any(row["name"] not in names for row in profiles["profiles"]):
             result["warnings"].append("profile_target_missing_remove_from_allowlist")
@@ -256,42 +349,102 @@ def new_profile_authority(old: dict[str, Any], new: dict[str, Any]) -> dict[str,
     return {"added": added, "default": default}
 
 
+def _public_policy_change(profile, block, backend, refs):
+    if block is None:
+        return None
+    view = ns.read_policy(profile, block, backend=backend, definition_refs=refs)
+    public = {"schema": view["schema"], "fallbacks": view["slot_policy"]}
+    if "custom_slot_policy" in view:
+        public["custom_fallbacks"] = view["custom_slot_policy"]
+    return public
+
+
+def _parse_expected_origin(value):
+    from .service import PROFILE_RE
+    if (type(value) is not dict or set(value) != {"profile", "digest"}
+            or type(value["profile"]) is not str or not PROFILE_RE.fullmatch(value["profile"])
+            or type(value["digest"]) is not str or not _HEX.fullmatch(value["digest"])):
+        raise ValueError("expected_origin requires an exact profile and a lowercase SHA-256 digest")
+    # Copy the two literal tokens; never replace the requested digest with an observed one.
+    return {"profile": value["profile"], "digest": value["digest"]}
+
+
+def _check_expected_origin(service, origin):
+    from .service import RevisionConflict
+    profile = origin["profile"]
+    try:
+        if profile in inventory(service):
+            dto = status(service, profile)
+            if (dto["editable"] is True and dto["custom_slot_policy_supported"] is True
+                    and dto["backend"] in ("model-router", "model-router-auto")
+                    and (dto["backend"] != "model-router-auto" or dto["auto_supported"] is True)
+                    and dto["digest"] == origin["digest"]):
+                return
+    except (ValueError, RuntimeError, OSError, TypeError, KeyError):
+        pass  # An unreadable origin is not authority to proceed with the targets.
+    raise RevisionConflict(f"{profile}: custom spare origin changed or is unavailable; preview again")
+
+
 def preview(service, body: dict[str, Any]) -> dict[str, Any]:
-    from .service import _digest, _json_bytes, _atomic_write, _FileLock, _now, _partial_save, RevisionConflict
-    if not isinstance(body, dict) or set(body) - {"partial_save_schema"} != {"expected_revision", "updates"}:
+    from .service import _digest, _json_bytes, _atomic_write, _FileLock, _partial_save, RevisionConflict
+    if not isinstance(body, dict) or set(body) - {"partial_save_schema", "custom_slot_policy_schema", "builtin_v3_batch_schema", "expected_store_sha256", "expected_base_identity", "expected_origin"} != {"expected_revision", "updates"}:
         raise ValueError("native delegation preview has unknown or missing fields")
     # Partial section saves (literal `partial_save_schema: 1`): `backend` is optional, and the spare
     # models / allow-list may come as patches merged into each target's stored value.
     partial = _partial_save(body)
+    custom_wire = "custom_slot_policy_schema" in body
+    if custom_wire and (not partial or type(body["custom_slot_policy_schema"]) is not int
+                        or body["custom_slot_policy_schema"] != CUSTOM_SLOT_POLICY_SCHEMA):
+        raise ValueError("custom slot policy needs partial_save_schema: 1 and custom_slot_policy_schema: 1")
+    builtin_batch = "builtin_v3_batch_schema" in body
+    if builtin_batch and (not custom_wire or type(body["builtin_v3_batch_schema"]) is not int
+                          or body["builtin_v3_batch_schema"] != 1):
+        raise ValueError("built-in v3 batch needs custom slot wire and builtin_v3_batch_schema: 1")
     if type(body["expected_revision"]) is not int or body["expected_revision"] < 0:
         raise ValueError("expected_revision must be a nonnegative integer")
     updates = body["updates"]
     if not isinstance(updates, list) or not 1 <= len(updates) <= 32:
         raise ValueError("native delegation requires one to 32 explicit origin profiles")
+    origin = _parse_expected_origin(body["expected_origin"]) if "expected_origin" in body else None
+    if origin is not None and (not custom_wire or builtin_batch):
+        raise ValueError("expected_origin is only supported for custom-only spare updates")
     with _FileLock(service._lock_path):
+        store_digest = service._store_file_digest()
+        service._check_save_checkpoint(body, store_digest)
         stored = service._load_store()
         revision = stored["revision"] if stored else 0
         if revision != body["expected_revision"]:
             raise RevisionConflict("settings revision changed")
         names = inventory(service)
         records, changes, seen = [], [], set()
-        required = {"profile", "expected_digest", "allow_profile_access"} | (set() if partial else {"backend"})
+        required = {"profile", "expected_digest"} | (set() if custom_wire else {"allow_profile_access"}) | (set() if partial else {"backend"})
         optional = {"backend", "slot_policy", "allow_additional_cost", "profile_routes"} | (
             {"slot_policy_patch", "profile_routes_patch"} if partial else set())
+        if custom_wire:
+            optional |= {"custom_slot_policy_patch", "allow_profile_access"}
         for update in updates:
-            # At most one policy form: the whole per-slot policy or a patch of some slots.
+            # At most one built-in policy form: the whole per-slot policy or a patch of some slots.
             # A part an update leaves out (the spare policy with its cost confirmation, or the
             # profile routes) is kept exactly as stored, including a key that is absent; an update
             # with neither is an explicit backend-only change. A partial update may also leave out
             # the backend (the stored one is kept), but must carry something to write.
             keys = set(update) if isinstance(update, dict) else set()
             policy_keys = keys & {"slot_policy", "slot_policy_patch"}
+            custom_patch = "custom_slot_policy_patch" in keys
+            if builtin_batch and (custom_patch or keys & {"profile_routes", "profile_routes_patch"}):
+                raise ValueError("built-in v3 batch must preserve custom policies and profile routes")
+            has_spares = bool(policy_keys) or custom_patch
             route_keys = keys & {"profile_routes", "profile_routes_patch"}
+            if origin is not None and (not custom_patch or policy_keys or route_keys):
+                raise ValueError("expected_origin is only supported for custom-only spare updates")
             if (not isinstance(update, dict) or not required <= keys or keys - required - optional or
-                    len(policy_keys) > 1 or len(route_keys) > 1 or ("allow_additional_cost" in keys) != bool(policy_keys) or
-                    not ({"backend"} & keys or policy_keys or route_keys)):
+                    len(policy_keys) > 1 or len(route_keys) > 1 or ("allow_additional_cost" in keys) != has_spares or
+                    (route_keys and "allow_profile_access" not in keys) or
+                    not ({"backend"} & keys or has_spares or route_keys)):
                 raise ValueError("invalid native delegation update fields")
             profile = service._require_profile(update["profile"], names)
+            if origin is not None and profile == origin["profile"]:
+                raise ValueError("expected_origin must be excluded from the update targets")
             if profile in seen:
                 raise ValueError("duplicate origin profile")
             seen.add(profile)
@@ -300,6 +453,8 @@ def preview(service, body: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("native delegation editing is unavailable")
             if dto["digest"] != update["expected_digest"]:
                 raise RevisionConflict("native delegation changed; reload before saving")
+            if custom_wire and dto.get("custom_slot_policy_supported") is not True:
+                raise ValueError("custom spare models are unsupported by this installed profile")
             # Partial update without a backend: the stored one is kept and picks the policy key.
             backend = update["backend"] if "backend" in update else dto["backend"]
             if "backend" in update and (not isinstance(backend, str) or backend not in ns.BACKENDS):
@@ -311,24 +466,24 @@ def preview(service, body: dict[str, Any]) -> dict[str, Any]:
                     raise ValueError(f"{profile}: the stored delegation method is not supported; send the method explicitly")
                 # Any spare-model part (a patch or a full per-slot policy) needs a kept
                 # method that uses slot models; an explicit backend keeps the earlier rules unchanged.
-                if policy_keys and backend not in {"model-router", "model-router-auto"}:
+                if has_spares and backend not in {"model-router", "model-router-auto"}:
                     raise ValueError(f"{profile}: slot spare models need a slot-model delegation method")
+            if custom_patch and backend not in ("model-router", "model-router-auto"):
+                raise ValueError("custom spare models require a selected slot-model delegation method")
+            if custom_patch and "backend" in update and backend != dto["backend"]:
+                raise ValueError("custom spare models cannot change the delegation method")
+            if custom_patch and "slot_policy" in update:
+                raise ValueError("custom spare models cannot be combined with a full slot policy")
             if backend == 'model-router-auto' and dto['auto_supported'] is not True:
                 raise ValueError('automatic routing is unsupported by this installed profile; update it first')
             # Must be a literal bool; only `True` counts as consent (see new_profile_authority).
-            if type(update["allow_profile_access"]) is not bool:
+            allow_profile_access = update.get("allow_profile_access", False)
+            if type(allow_profile_access) is not bool:
                 raise ValueError("profile execution confirmation must be boolean")
             policy_backend = "model-router-auto" if backend == "model-router-auto" else "model-router"
             policy_key = ns.KEY_AUTO_POLICY if backend == "model-router-auto" else ns.KEY_POLICY
-            if not policy_keys or "slot_policy_patch" in update:
-                # A per-slot patch is merged into the stored block once the snapshot is read below.
-                policy = None
-                if "slot_policy_patch" in update and dto["slot_policy_supported"] is not True:
-                    raise ValueError("task slots are unsupported by this installed profile; update it first")
-            else:
-                if dto["slot_policy_supported"] is not True:
-                    raise ValueError("task slots are unsupported by this installed profile; update it first")
-                policy = ns.build_slot_policy_block(profile, update["slot_policy"], update["allow_additional_cost"], backend=policy_backend)
+            if has_spares and dto["slot_policy_supported"] is not True:
+                raise ValueError("task slots are unsupported by this installed profile; update it first")
             profiles = None
             if route_keys:
                 # A patch is merged into this target's stored routes; the result is validated and
@@ -345,9 +500,9 @@ def preview(service, body: dict[str, Any]) -> dict[str, Any]:
                 # Descriptions, removals, a cleared default and the unchanged stored default
                 # re-written with the block need no consent.
                 granted = new_profile_authority(old_profiles, profiles)
-                if (granted["added"] or granted["default"] is not None) and update["allow_profile_access"] is not True:
+                if (granted["added"] or granted["default"] is not None) and allow_profile_access is not True:
                     raise ValueError("adding profile execution authority requires explicit permission")
-            elif update["allow_profile_access"] is not False:
+            elif allow_profile_access is not False:
                 # Without submitted routes there is nothing the consent could apply to.
                 raise ValueError("profile execution permission needs submitted profile routes")
             if backend in ("model-router", "model-router-auto") and service.routing_config(profile).get("enabled") is not True:
@@ -357,17 +512,35 @@ def preview(service, body: dict[str, Any]) -> dict[str, Any]:
             auto_code = _auto_code_signature(service, profile, code)
             role_code = _role_intro_code_signature(service, profile, code)
             # Do not pair the DTO with a later, independently changed snapshot.
-            if dto["digest"] != _digest({"snapshot": snapshot.cas_digest, "code": code, "auto_code": auto_code, "role_code": role_code, "profile": profile}):
+            custom_code = _custom_policy_code_signature(service, profile, code)
+            store_sha, refs = None, {}
+            if custom_code is not None:
+                bound_store, store_sha, refs = service._custom_slot_snapshot()
+                if custom_wire and (bound_store["revision"] if bound_store else 0) != revision:
+                    raise RevisionConflict("custom slot definitions changed during preview")
+            if custom_wire and custom_code is None:
+                raise RevisionConflict("custom slot policy support changed during preview")
+            if dto["digest"] != _native_digest(snapshot, profile, code, auto_code, role_code, custom_code, store_sha):
                 raise RevisionConflict("native delegation changed during preview")
             if backend == 'model-router-auto' and auto_code is None:
                 raise RevisionConflict('automatic routing support changed during preview')
             before = {key: snapshot.raw(key) for key in ns.KEYS}
-            if "slot_policy_patch" in update:
-                policy = ns.patch_slot_policy_block(profile, before[policy_key], update["slot_policy_patch"],
-                                                    update["allow_additional_cost"], backend=policy_backend)
-                # Absent stays absent: an all-off result over nothing stored writes nothing.
-                if before[policy_key] is None and policy == ns.build_slot_policy_block(profile, ns.default_slot_policy(), False, backend=policy_backend):
-                    policy = None
+            policy = None
+            if has_spares:
+                old = before[policy_key]
+                if "slot_policy" in update and not custom_wire and not _v3(old):
+                    # Keep the original whole-v2 save and its consent semantics unchanged.
+                    policy = ns.build_slot_policy_block(profile, update["slot_policy"], update["allow_additional_cost"], backend=policy_backend)
+                else:
+                    builtins = ns.validate_policy(update["slot_policy"]) if "slot_policy" in update else update.get("slot_policy_patch")
+                    if "slot_policy_patch" in update and builtins is None:
+                        raise ValueError("invalid slot policy patch")
+                    kwargs = {"custom_patch": update["custom_slot_policy_patch"], "definition_refs": refs} if custom_patch else {}
+                    policy = ns.patch_slot_policy_block(profile, old, builtins, update["allow_additional_cost"], backend=policy_backend, **kwargs)
+                    if old is None and "slot_policy" not in update and policy == ns.build_slot_policy_block(profile, ns.default_slot_policy(), False, backend=policy_backend):
+                        policy = None  # submitting only OFF over absence is a NOOP
+                if old != policy and (_v3(old) or _v3(policy)) and not custom_wire:
+                    raise ValueError("writing a v3 spare policy requires custom_slot_policy_schema: 1 on the loaded profile")
             # A partial update without a backend never writes the backend key (absent stays absent).
             desired = {**before, ns.KEY_BACKEND: backend} if "backend" in update else dict(before)
             if policy is not None:
@@ -379,34 +552,100 @@ def preview(service, body: dict[str, Any]) -> dict[str, Any]:
                 desired[ns.KEY_PROFILES] = {"schema": 1, **profiles}
             for key in (ns.KEY_POLICY, ns.KEY_AUTO_POLICY, ns.KEY_PROFILES, ns.KEY_BACKEND):
                 if before[key] != desired[key]:
-                    changes.append({"profile": profile, "field": key, "before": copy.deepcopy(before[key]), "after": copy.deepcopy(desired[key])})
+                    previous, following = before[key], desired[key]
+                    if key == policy_key and (_v3(previous) or _v3(following)):
+                        previous = _public_policy_change(profile, previous, policy_backend, refs)
+                        following = _public_policy_change(profile, following, policy_backend, refs)
+                    changes.append({"profile": profile, "field": key, "before": copy.deepcopy(previous), "after": copy.deepcopy(following)})
             # Submitted routes are authorized again at apply even when unchanged; only routes the
             # update left out keep the stored list as it is (which may name a deleted profile).
             # The consent decision above was made against `before`; apply refuses any record whose
             # stored config moved since (cas), so the authority it added cannot grow in between.
             records.append({"profile": profile, "before": before, "after": desired, "routes_submitted": profiles is not None,
                             "cas": snapshot.cas_digest, "provenance": snapshot.provenance_digest, "code": code, "auto_code": auto_code, "role_code": role_code})
+            if custom_wire:
+                if service._store_file_digest() != store_sha:
+                    raise RevisionConflict("custom slot definitions changed during preview")
+                records[-1]["custom_guard"] = {"schema": CUSTOM_SLOT_POLICY_SCHEMA, "code": custom_code, "store_sha256": store_sha,
+                                               "builtin_batch": builtin_batch}
+                records[-1]["custom_submission"] = bool(custom_patch)
+                records[-1]["builtin_submission"] = bool(policy_keys)
+        for record in records:
+            _check_custom_record(service, record, len(records), validate_rows=True)
         plan_id = uuid.uuid4().hex
         expires = time.time() + 300
         plan = {"kind": "native_delegation", "owner_profile": service.active_profile(), "revision": revision,
-                "settings_digest": _digest(stored), "expires_epoch": expires, "records": records, "changes": changes}
+                "settings_digest": _digest(stored), "store_digest": store_digest, "expires_epoch": expires, "records": records, "changes": changes}
         path = service.store_path.parent / "plans" / (plan_id + ".json")
         if not _safe_path(path.parent):
             raise ValueError("unsafe plan directory")
-        _atomic_write(path, _json_bytes(plan))
+        if origin is not None:
+            plan["expected_origin"] = origin
+            _atomic_write(path, _json_bytes(plan), before_replace=lambda: _check_expected_origin(service, origin))
+        else:
+            _atomic_write(path, _json_bytes(plan))
         return {"plan_id": plan_id, "changes": changes, "warnings": ["Saved backend is not proof of current-session activation; no running child is restarted."],
                 "expires_at": expires}
+
+
+def _check_custom_record(service, record, count=None, *, validate_rows=False):
+    """Fence custom submissions (including OFF/NOOP) and *any* write of an existing v3 block."""
+    from .service import RevisionConflict
+    edited_v3 = any(record["before"][key] != record["after"][key] and (_v3(record["before"][key]) or _v3(record["after"][key]))
+                    for key in (ns.KEY_POLICY, ns.KEY_AUTO_POLICY))
+    guard = record.get("custom_guard")
+    if guard is None and not edited_v3:
+        return
+    if (not isinstance(guard, dict)
+            or type(guard.get("schema")) is not int or guard["schema"] != CUSTOM_SLOT_POLICY_SCHEMA
+            or not guard.get("code") or _custom_policy_code_signature(service, record["profile"], record["code"]) != guard["code"]
+            or not _safe_path(service.store_path) or service._store_file_digest() != guard.get("store_sha256")):
+        raise RevisionConflict("custom slot implementation, target or definitions changed; preview again")
+    # A negotiated built-in batch may change built-in rows in a v3 container, but must
+    # preserve both custom maps exactly (including stale refs and cost consent). Verify
+    # the result, not merely the request's field flags, at preview and every apply fence.
+    builtin_batch = guard.get("builtin_batch") is True
+    if builtin_batch:
+        from .service import _digest
+        for key in (ns.KEY_POLICY, ns.KEY_AUTO_POLICY):
+            before, after = record["before"][key], record["after"][key]
+            customs = lambda block: block.get("custom_fallbacks", {}) if isinstance(block, dict) else {}
+            if _digest(customs(before)) != _digest(customs(after)):
+                raise RevisionConflict("built-in v3 batch changed an unsubmitted custom policy")
+        if record.get("custom_submission") or record.get("routes_submitted"):
+            raise RevisionConflict("built-in v3 batch is not a built-in-only update")
+    builtin_changed = bool(record.get("builtin_submission")) and _builtin_v3_changed(service, record)
+    if not builtin_batch and edited_v3 and (builtin_changed or not record.get("custom_submission")) and (count != 1 or record["profile"] != service.active_profile()):
+        raise RevisionConflict("built-in v3 spare policy may be saved only for the loaded profile")
+    if validate_rows:
+        _, sha, refs = service._custom_slot_snapshot()
+        if sha != guard["store_sha256"]:
+            raise RevisionConflict("custom slot definitions changed; preview again")
+        for key in (ns.KEY_POLICY, ns.KEY_AUTO_POLICY):
+            after = record["after"][key]
+            if _v3(after):
+                previous = (record["before"][key] or {}).get("custom_fallbacks", {})
+                # Omitted entries may be expired. Never reauthorize them; only changed/new ON
+                # rows must be bound to today's exact definition.
+                for slot, entry in after["custom_fallbacks"].items():
+                    if previous.get(slot) != entry and refs.get(slot) != entry["definition_ref"]:
+                        raise RevisionConflict("custom slot consent does not match the current definition")
 
 
 def apply_consumed(service, plan, plan_id):
     """Called after Service.apply owns the lock and consumes the plan exactly once."""
     from .service import _digest, _now, RevisionConflict
     stored = service._load_store()
-    if _digest(stored) != plan["settings_digest"]:
+    if _digest(stored) != plan["settings_digest"] or service._store_file_digest() != plan.get("store_digest"):
         raise RevisionConflict("model/routing settings changed since preview")
     names = inventory(service)
     records = plan["records"]
+    origin = _parse_expected_origin(plan["expected_origin"]) if "expected_origin" in plan else None
+    if origin is not None and any(r["profile"] == origin["profile"] for r in records):
+        raise RevisionConflict("custom spare origin cannot be an update target")
     snapshots = {}
+    presents = {}
+    from .config_writer import raw_value_digest
     # Complete preflight before the first write, including NOOP targets.
     for record in records:
         profile = service._require_profile(record["profile"], names)
@@ -425,12 +664,17 @@ def apply_consumed(service, plan, plan_id):
         for key, backend in ((ns.KEY_POLICY, "model-router"), (ns.KEY_AUTO_POLICY, "model-router-auto")):
             if record["after"][key] is not None:
                 ns.read_policy(profile, record["after"][key], backend=backend)
+        _check_custom_record(service, record, len(records), validate_rows=True)
         if record["after"][ns.KEY_BACKEND] in ("model-router", "model-router-auto") and service.routing_config(profile).get("enabled") is not True:
             raise RevisionConflict("purpose routing was disabled")
         snapshots[profile] = {key: snapshot.raw(key) for key in ns.KEYS}
+        presents[profile] = {key: snapshot.raw_present(key) for key in ns.KEYS}
+    if origin is not None:
+        _check_expected_origin(service, origin)
     writes = [{"profile": r["profile"], "key": key, "after": r["after"][key]} for r in records
               for key in (ns.KEY_POLICY, ns.KEY_AUTO_POLICY, ns.KEY_PROFILES, ns.KEY_BACKEND) if r["before"][key] != r["after"][key]]
     pending, applied = list(writes), []
+    write_attempted = False
     try:
         for item in writes:
             profile, key = item["profile"], item["key"]
@@ -439,19 +683,31 @@ def apply_consumed(service, plan, plan_id):
             _check_role_record(service, record)
             snapshot = service._read_native_delegation_snapshot(profile)
             _plain(snapshot, profile, inventory(service))
+            snapshot_present = {k: snapshot.raw_present(k) for k in ns.KEYS}
             if (snapshot.provenance_digest != record["provenance"] or
-                    {k: snapshot.raw(k) for k in ns.KEYS} != snapshots[profile] or
+                    {k: snapshot.raw(k) for k in ns.KEYS} != snapshots[profile] or snapshot_present != presents[profile] or
                     service._native_delegation_code_signature(profile) != record["code"]):
                 raise RevisionConflict("native delegation changed during apply")
-            service._write_key(profile, key, item["after"])
+            _check_custom_record(service, record, len(records))
+            if origin is not None:
+                _check_expected_origin(service, origin)
+            write_attempted = True
+            service._write_key(profile, key, item["after"], expected=raw_value_digest(snapshots[profile][key], presents[profile][key]))
             # A successful writer return alone is not proof of persistence.
             expected = dict(snapshots[profile], **{key: item["after"]})
+            expected_present = dict(presents[profile], **{key: True})
             observed = service._read_native_delegation_snapshot(profile)
-            if ({k: observed.raw(k) for k in ns.KEYS} != expected or
+            observed_present = {k: observed.raw_present(k) for k in ns.KEYS}
+            if ({k: observed.raw(k) for k in ns.KEYS} != expected or observed_present != expected_present or
                     any(observed.effective(k) != expected[k] for k in ns.KEYS) or
                     observed.provenance_digest != record["provenance"] or observed.warnings or observed.managed_keys):
                 raise RevisionConflict("native delegation exact readback failed")
+            if record.get("custom_guard"):
+                if (not observed.effective_available or _digest({k: observed.raw(k) for k in ns.KEYS}) != _digest(expected)
+                        or _digest({k: observed.effective(k) for k in ns.KEYS}) != _digest(expected)):
+                    raise RevisionConflict("custom slot exact readback failed")
             snapshots[profile] = expected
+            presents[profile] = expected_present
             applied.append({"profile": profile, "key": key})
             pending.pop(0)
         # Final capability, target inventory, provenance and NOOP state checks.
@@ -464,18 +720,25 @@ def apply_consumed(service, plan, plan_id):
             _plain(observed, profile, current_names)
             if record.get("routes_submitted", True):
                 validate_native_targets(service, ns.validate_profiles_block(record["after"][ns.KEY_PROFILES], current_names))
+            observed_present = {key: observed.raw_present(key) for key in ns.KEYS}
             if (service._native_delegation_code_signature(profile) != record["code"] or
-                    observed.provenance_digest != record["provenance"] or
+                    observed.provenance_digest != record["provenance"] or observed_present != presents[profile] or
                     {key: observed.raw(key) for key in ns.KEYS} != snapshots[profile]):
                 raise RevisionConflict("native delegation final state changed")
-        if _digest(service._load_store()) != plan["settings_digest"]:
+            _check_custom_record(service, record, len(records))
+        if _digest(service._load_store()) != plan["settings_digest"] or service._store_file_digest() != plan["store_digest"]:
             raise RevisionConflict("model/routing settings changed during apply")
+        if origin is not None:
+            _check_expected_origin(service, origin)
     except Exception:
+        if origin is not None and not write_attempted:
+            raise  # No ambiguous write: surface the conflict rather than issuing a partial receipt.
         receipt = {"status": "partial", "plan_id": plan_id, "revision": plan["revision"], "applied": applied,
                    "remaining": [{"profile": row["profile"], "key": row["key"]} for row in pending], "finished_at": _now()}
         service._store_apply(receipt)
         return receipt
     receipt = {"status": "applied" if writes else "no_change", "plan_id": plan_id, "revision": plan["revision"],
+               "store_sha256": plan["store_digest"],
                "applied": applied, "remaining": [], "finished_at": _now()}
     service._store_apply(receipt)
     return receipt
@@ -684,8 +947,8 @@ def _initial_observation(service, profile, readiness=None):
             ns.read_policy(profile, snapshot.raw(ns.KEY_POLICY))
         policy = snapshot.raw(ns.KEY_AUTO_POLICY)
         if snapshot.raw_present(ns.KEY_AUTO_POLICY):
-            parsed = ns.read_policy(profile, policy, backend=INITIAL_SETUP_BACKEND)['slot_policy']
-            if any(row['mode'] != 'off' for row in parsed.values()):
+            parsed = ns.read_policy(profile, policy, backend=INITIAL_SETUP_BACKEND)
+            if parsed.get('custom_slot_policy') or any(row['mode'] != 'off' for row in parsed['slot_policy'].values()):
                 raise ValueError('initial setup does not activate existing continuation')
         if snapshot.raw_present(ns.KEY_PROFILES):
             profiles = ns.validate_profiles_block(snapshot.raw(ns.KEY_PROFILES), names)

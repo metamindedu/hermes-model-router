@@ -130,3 +130,13 @@ def test_kill_and_wait_failures_are_reported_not_raised():
     worker = config_writer.ConfigWriter.__new__(config_writer.ConfigWriter)
     worker.process, worker.reader = Process(), None
     assert worker.close() is False
+
+
+def test_raw_value_digest_keeps_type_and_missing_vs_null():
+    from model_router import config_writer
+    assert config_writer.raw_value_digest(True) != config_writer.raw_value_digest(1)
+    assert config_writer.raw_value_digest(False) != config_writer.raw_value_digest(0)
+    assert config_writer.raw_value_digest(None) != config_writer.raw_value_digest(present=False)
+    assert config_writer._raw_key_digest({}, "a.b") == config_writer.raw_value_digest(present=False)
+    assert config_writer._raw_key_digest({"a": {"b": None}}, "a.b") == config_writer.raw_value_digest(None)
+    assert config_writer._raw_key_digest({"a": {"b": 1}}, "a.b") == config_writer.raw_value_digest(1)
