@@ -34,6 +34,12 @@ See [the full execution contract](docs/wiki/execution-jobs.md) for result limits
 
 The package uses the configured Hermes provider/auth layer, including normal Hermes-owned OAuth refresh. It does not read another vendor CLI's credential store, rotate third-party client tokens, invent accounts or store a separate credential database. An ordinary child can contact the model providers/MCP services that the user configured. There is no plugin-specific telemetry, analytics endpoint or self-update downloader. Credentials must remain in Hermes's supported credential paths, never UI drafts, committed files or public task titles.
 
+## Manual continuation data and availability (v0.20.1)
+
+Manual continuation reads the exact subagent record, cached resume spec and session lineage from the origin profile through the installed Core interfaces. Unlike the roster-only exception above, this continuation record can contain the saved goal/context and rebuild metadata in memory; it is not a scalar-only ledger projection. The plugin does not publish those bodies or rewrite Core ownership/claims/transcripts. Only bounded identifiers, route/goal fingerprints, frozen budgets and confirmed usage are persisted in its profile-local receipt JSON (256 rows, 512 KiB). Native credential resolution remains Core-owned; rotating keys are excluded from fingerprints and credentials are not journaled.
+
+Legacy or ambiguous execution is not assigned a fresh allowance. Direct Core auto-resume bypasses tool middleware and is unsupported. Known fail-closed availability limitations include stale lock files, Windows sharing violations and unreclaimed unfinished rows at capacity. Operator recovery requires an idle scoped writer boundary and explicit approval; clearing the JSON removes every existing child's plugin continuation evidence. Checksums are corruption checks, not an OS-user security boundary. See [runtime limits and recovery](docs/wiki/total-runtime-limits.md).
+
 ## Optional AI role proposal data and cost
 
 Native role introductions are bounded read-only `profile.yaml` metadata; only allowlisted summaries enter delegation schemas. Exactly empty stored descriptions inherit in capable providers; existing nonempty custom descriptions and all permissions remain unchanged. No SOUL, skill body or inference is needed for normal status/schema hints.
