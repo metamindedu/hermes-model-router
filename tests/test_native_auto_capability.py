@@ -22,6 +22,9 @@ def package(service, name='p1', legacy=False):
                            if legacy else (ROOT / relative).read_bytes())
     if not legacy:
         (root / 'model_router/slots.py').write_bytes((ROOT / 'model_router/slots.py').read_bytes())
+        helper = ROOT / 'model_router/continuation_receipts.py'
+        if helper.is_file():
+            (root / 'model_router/continuation_receipts.py').write_bytes(helper.read_bytes())
     return root
 
 
@@ -124,4 +127,41 @@ def test_shadowed_modules_are_not_imported_or_declared_capable(fixture, shadow):
         target.mkdir()
         (target / '__init__.py').write_text('raise AssertionError("must never import a foreign package")')
     assert native_service.status(service, 'p1')['auto_supported'] is False
+    assert not calls
+
+
+def _receipt_importer(service):
+    root = package(service) / 'model_router'
+    watcher = root / 'native_watchdog.py'
+    watcher.write_bytes(watcher.read_bytes() + b'\nfrom . import continuation_receipts\n')
+    helper = root / 'continuation_receipts.py'
+    # An inert read-only identity fixture, not a cold-import capability proof.
+    helper.write_text('# receipt identity fixture\n', encoding='utf-8')
+    return root, helper
+
+
+def test_receipt_dependency_bytes_are_inside_installed_code_identity(fixture):
+    service, calls, _ = fixture
+    root, helper = _receipt_importer(service)
+    before = native_service._code_signature(service, 'p1')
+    assert before is not None
+    helper.write_text('# changed receipt identity fixture\n', encoding='utf-8')
+    after = native_service._code_signature(service, 'p1')
+    assert after is not None and after != before
+    assert not calls
+
+
+@pytest.mark.parametrize('damage', ['missing', 'syntax', 'package', 'pyc', 'pyd'])
+def test_unavailable_or_shadowed_receipt_dependency_fails_closed(fixture, damage):
+    service, calls, _ = fixture
+    root, helper = _receipt_importer(service)
+    if damage == 'missing':
+        helper.unlink()
+    elif damage == 'syntax':
+        helper.write_text('def invalid syntax', encoding='utf-8')
+    elif damage == 'package':
+        (root / 'continuation_receipts').mkdir()
+    else:
+        (root / ('continuation_receipts.' + damage)).write_bytes(b'not importable; never execute')
+    assert native_service._code_signature(service, 'p1') is None
     assert not calls

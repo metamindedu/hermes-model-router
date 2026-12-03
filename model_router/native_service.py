@@ -72,6 +72,29 @@ def _code_signature(service, profile: str) -> str | None:
             if not _safe_path(path) or not path.is_file() or path.stat().st_size > 256 * 1024:
                 return None
             payloads.append(path.read_bytes())
+        # New watchdog/provider code may require a receipt module. Include that
+        # executable dependency in the same identity/CAS boundary, but do not
+        # make a pre-continuation installation claim a dependency it never had.
+        imports_receipts = any(
+            isinstance(node, ast.ImportFrom) and node.level == 1 and (
+                node.module == 'continuation_receipts' or
+                (node.module is None and any(alias.name == 'continuation_receipts' for alias in node.names))
+            )
+            for data in payloads[2:4]
+            for node in ast.walk(ast.parse(data.decode('utf-8-sig')))
+        )
+        if imports_receipts:
+            module_root = root / 'model_router'
+            helper = module_root / 'continuation_receipts.py'
+            suffixes = tuple(set((*BYTECODE_SUFFIXES, *EXTENSION_SUFFIXES, '.pyd')))
+            if (not _safe_path(helper) or not helper.is_file() or helper.stat().st_size > 256 * 1024
+                    or any(item.name == 'continuation_receipts' or (
+                        item.name.startswith('continuation_receipts.') and item.name.endswith(suffixes)
+                    ) for item in module_root.iterdir())):
+                return None
+            data = helper.read_bytes()
+            ast.parse(data.decode('utf-8-sig'))  # inspect only; never import a foreign installation
+            payloads.append(data)
         if b"register_native_delegation" not in payloads[0]:
             return None
         mode_snapshot = effective_config.read_key_scoped(home, ("plugins.isolation",))
@@ -81,7 +104,7 @@ def _code_signature(service, profile: str) -> str | None:
         if isolation not in (None, "", "in_process", "in-process"):
             return None  # routed watchdog ContextVars cannot cross the plugin host
         return hashlib.sha256(b"\0".join(payloads)).hexdigest()
-    except (ImportError, OSError, ValueError, RuntimeError):
+    except (ImportError, OSError, ValueError, RuntimeError, SyntaxError):
         return None
 
 

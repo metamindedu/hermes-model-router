@@ -26,6 +26,16 @@ The `execution-roster/2` rows carry the slot for model-routed work. A requested 
 
 A model-routed child uses its slot's budget (default 7200 seconds). Ordinary or profile-routed children use the launching profile's ordinary limit (default `0`, off). Normally omit the optional `total_timeout_seconds` override; it is in seconds and affects only that child. Timers start at native registered running time, exclude queues and do not reset on progress, steering or fallback. A native stop request does not prove termination. See [[total-runtime-limits]].
 
+## Manual continuation
+
+`delegate_task(action="continue", subagent_id=..., message=...)` is a new run of the same owned child conversation, not a fresh task or a fresh runtime allowance. The tool-execution middleware creates a continuation-specific binding, separate from a spawn's goal-based binding. It validates the frozen receipt against the current route and cost/profile authorization before invoking Core. This covers both Core's cached in-process `TaskRoute` and its durable route re-resolution after a clean restart.
+
+The original finite limit and accumulated confirmed run time survive clean continuation boundaries. Changing today's timeout default does not reset an existing child's budget. Zero-budget routed children still need an unchanged authorized route. Core retains its ownership, claim, endpoint, transcript and concurrent-start checks; the plugin neither adopts another parent's child nor creates a replacement ID to repair a refusal.
+
+Receipts contain bounded execution metadata and hashes, not prompts or credentials. Legacy children without receipts, ambiguous unfinished runs, corrupt records and exhausted budgets fail closed. Restarting during an unfinished run does not manufacture a closed receipt. Direct Core `auto_resume` bypasses tool middleware and is **not supported or made safe by this manual-continuation change**; invalidating a receipt after an unbound start is not prevention of that start. See [[total-runtime-limits]].
+
+Operational caveats: Windows sharing violations can strand the receipt lock or a settlement write, and unclosed `running`/`claimed` receipts are not automatically reaped at the 256-record cap. Human-interrupted runs also become non-resumable in this plugin. These are known fail-closed availability limits, not permission to issue a fresh budget. The scoped operator-only recovery procedure and its loss-of-continuation warning are in [[total-runtime-limits]]; no recovery is performed during source verification.
+
 ## Route inspection
 
 `coding_route(action="config")` only reads settings. Use the live `delegate_task` schema and native controls for execution. v0.18 removed process-job inspection and joining; old job IDs are not native handles. Gateway-owned full-profile jobs are a separate opt-in facility: see [[execution-jobs]].

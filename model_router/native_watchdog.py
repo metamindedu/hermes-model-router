@@ -16,8 +16,10 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, TypeGuard
 from uuid import uuid4
+
+from . import continuation_receipts as cr
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +116,7 @@ def verify_routed_binding(home: Path, goal: Any, slot: str, budget: int | float)
     binding = _ACTIVE_DISPATCH.get()
     try:
         return bool(binding is not None and not binding.closed and not binding.watchdog.closed
-                    and binding.routed_policies is not None and isinstance(goal, str)
+                    and binding.claim is None and binding.routed_policies is not None and isinstance(goal, str)
                     and binding.routed_policies.get(goal) == (slot, budget)
                     and _home_key(_canonical_home(home)) == binding.watchdog._home_key
                     and binding.watchdog._same_home()
@@ -122,6 +124,115 @@ def verify_routed_binding(home: Path, goal: Any, slot: str, budget: int | float)
                     and (budget == 0 or binding.watchdog._scheduler is not None))
     except Exception:
         return False
+
+
+def verify_provider_binding(home, task, slot, budget):
+    """A continued native provider call is not a spawn grant for a matching goal."""
+    binding = _ACTIVE_DISPATCH.get()
+    if not binding or not binding.claim:
+        return verify_routed_binding(home, task.get('goal'), slot, budget)
+    row = binding.claim
+    watchdog = binding.watchdog
+    if (binding.closed or watchdog.closed or not watchdog._same_home() or _canonical_home(home) != watchdog.home
+            or watchdog.get_active_parent() is not binding.parent_agent or binding.started
+            or binding.parent_agent.session_id != binding.parent_session_id
+            or row['goal'] != cr.digest(task.get('goal')) or row['slot'] != slot or row['budget'] != budget
+            or row['explicit'] != ('total_timeout_seconds' in task) or (budget and watchdog._scheduler is None)):
+        return False
+    if not binding.preflight:
+        # _durable_spec re-resolves only AFTER Core has claimed the exact row.
+        native = _native_record(home, row['sid'])
+        if native['state'] != 'claimed' or _native_generation({**native, 'state': 'completed'}) != row['native_run']:
+            return False
+    return True
+
+
+def frozen_budget(task: Mapping[str, Any], current: Any) -> Any:
+    """Only a continuation's *omitted* limit comes from the original dispatch."""
+    binding = _ACTIVE_DISPATCH.get()
+    if binding and binding.claim and 'total_timeout_seconds' not in task:
+        return binding.claim['budget']
+    return current
+
+
+def observe_route(task, route, origin, slot, budget, definition=None):
+    """Freeze only a genuine successful provider decision. Ambiguous goals get no receipt."""
+    binding = _ACTIVE_DISPATCH.get()
+    if not binding or binding.closed or binding.routed_policies is None:
+        return
+    goal = task['goal']
+    execution = 'profile' if slot == 'profile' else 'model'
+    data = dict(backend=binding.backend, origin=origin, execution=execution, slot=slot,
+                selector=task.get('profile' if execution == 'profile' else 'purpose'), profile=route.get('profile'),
+                budget=budget, explicit='total_timeout_seconds' in task, route=cr.digest([route, definition]),
+                goal=cr.digest(goal))
+    from .slots import is_custom_slot
+    if binding.claim:
+        if (any(binding.claim[k] != v for k, v in data.items()) or (is_custom_slot(slot) and not definition)):
+            raise ValueError('continuation route changed')
+        binding.validated = True
+    elif ((is_custom_slot(slot) and not definition) or
+          (goal in binding.decisions and binding.decisions[goal] != data)):
+        binding.decisions[goal] = None
+    else:
+        binding.decisions[goal] = data
+
+
+def _native_record(home, sid):
+    """Read only the exact Core row. Never claim, recover, release, or edit it."""
+    from persistence_assembly import open_persistence_reader
+    with open_persistence_reader(home) as store:
+        row = store.coordination.get_subagent(subagent_id=sid)
+    if row is None or row.subagent_id != sid or row.document.get('subagent_id') != sid:
+        raise ValueError('native record unavailable')
+    return {**row.document, 'state': row.state.value}
+
+
+def _native_tip(home, sid, previous):
+    from agent.subagents.continuation import _segment_tip
+    from persistence_assembly import open_persistence_reader
+    with open_persistence_reader(home) as store:
+        return _segment_tip(store, sid, previous)
+
+
+def _session_child(home, session):
+    from agent.subagents.sessions import SUBAGENT_ID_KEY
+    from persistence_assembly import open_persistence_reader
+    with open_persistence_reader(home) as store:
+        segment = store.sessions.get(session)
+    return segment.model_config.get(SUBAGENT_ID_KEY) if segment else None
+
+
+def _native_generation(record):
+    # Timestamps here are opaque generation markers, NEVER elapsed time.
+    if record['state'] not in ('completed', 'resumable') or not record.get('run_started_at') or not record.get('stopped_at'):
+        raise ValueError('native run not settled')
+    return cr.digest([record[k] for k in ('subagent_id', 'session_id', 'run_started_at', 'stopped_at',
+                                          'run_origin', 'outcome', 'model', 'endpoint', 'route_request', 'delegation_id')])
+
+
+def _native_route(route):
+    """Compare only native routing semantics, never rotating credentials or arbitrary config."""
+    from urllib.parse import urlsplit
+    from .native_delegation import _chain
+    url = route.creds.get('base_url')
+    if url:
+        parts = urlsplit(url)
+        if parts.username or parts.password or parts.query or parts.fragment:
+            raise ValueError('unsupported endpoint')
+    # Arbitrary request overrides / ACP args can change the billed model or contain secrets.
+    if any(route.creds.get(key) for key in ('request_overrides', 'command', 'args')):
+        raise ValueError('unsupported native route')
+    chain = _chain(route.routing_cfg.get('fallback_providers') or [])
+    return cr.digest([route.backend, route.label, route.request, str(route.profile_home), route.reasoning_effort,
+                      chain, *[route.creds.get(k) for k in ('provider', 'model', 'api_mode', 'service_tier')], url])
+
+
+def _cached_spec(sid):
+    reg = _subagent_registry()
+    with reg._active_subagents_lock:
+        recent = reg._recent_subagents.get(sid)
+        return recent.get('resume') if recent and recent.get('state') == 'resumable' else None
 
 
 def _read_timeouts(home: Path) -> Mapping[str, Any]:
@@ -147,7 +258,7 @@ def _delegate_task(**kwargs: Any) -> Any:
     return _subagent_module('spawn', 'tools.delegate_tool').delegate_task(**kwargs)
 
 
-def _valid_nonnegative_number(value: Any) -> bool:
+def _valid_nonnegative_number(value: Any) -> TypeGuard[int | float]:
     """JSON integers are finite regardless of size; floats must be finite."""
     if type(value) is int:
         return value >= 0
@@ -241,6 +352,12 @@ class _DispatchBinding:
     context: contextvars.Context | None = None
     child_ids: set[str] = field(default_factory=set)
     closed: bool = False
+    backend: str = ""
+    decisions: dict = field(default_factory=dict)
+    claim: dict | None = None
+    preflight: bool = False
+    validated: bool = False
+    started: bool = False
 
 
 @dataclass
@@ -257,6 +374,7 @@ class _ChildWatch:
     deadline: float | None = None
     stop_attempted: bool = False
     stop_outcome: str | None = None
+    receipt: dict | None = None
     scope_closed: bool = False
 
     @property
@@ -316,6 +434,7 @@ class NativeWatchdog:
             raise ValueError("poll interval must be positive and finite")
         self.home = _canonical_home(home)
         self._home_key = _home_key(self.home)
+        self.receipts = cr.ReceiptStore(self.home)
         self.total_seconds = total_seconds
         self.read_timeouts_fn = read_timeouts_fn
         self.get_hermes_home = get_hermes_home
@@ -330,6 +449,7 @@ class NativeWatchdog:
         self._evidence_lock = threading.Lock()
         self._children: dict[tuple[int, str], _ChildWatch] = {}
         self._pending_dispatches: set[int] = set()
+        self._settling = {}  # sid -> (receipt, observed ms); survives native list disappearance
         self._scheduler: Any = None
         self._closed = False
 
@@ -365,7 +485,11 @@ class NativeWatchdog:
         next_call = kwargs.get("next_call")
         if not callable(next_call):
             raise TypeError("tool_execution middleware requires next_call")
-        if kwargs.get("tool_name") != "delegate_task" or not self._spawn_action(kwargs.get("args")):
+        args = kwargs.get('args')
+        if (kwargs.get('tool_name') == 'delegate_task' and isinstance(args, dict)
+                and isinstance(args.get('action'), str) and args['action'].strip().lower() == 'continue'):
+            return self._continue(args, kwargs.get('session_id'), next_call)
+        if kwargs.get("tool_name") != "delegate_task" or not self._spawn_action(args):
             return next_call()
 
         binding: _DispatchBinding | None = None
@@ -389,9 +513,9 @@ class NativeWatchdog:
                     raise ValueError("native total-runtime settings cannot be verified")
                 parent_session_id = _safe_identifier(getattr(parent, "session_id", None))
                 tool_session_id = _safe_identifier(kwargs.get("session_id"))
-                if ((total_seconds > 0 or routed) and parent is not None and parent_session_id is not None
+                if ((total_seconds > 0 or routed or backend == "default") and parent is not None and parent_session_id is not None
                         and tool_session_id == parent_session_id):
-                    binding = _DispatchBinding(self, parent, parent_session_id, total_seconds=total_seconds)
+                    binding = _DispatchBinding(self, parent, parent_session_id, total_seconds=total_seconds, backend=backend)
                     if routed:
                         binding.routed_policies = _routed_policies(self.home, kwargs.get('args'), backend, total_seconds)
                     token = _ACTIVE_DISPATCH.set(binding)
@@ -446,10 +570,119 @@ class NativeWatchdog:
             elif not binding.child_ids:
                 self._stop_scheduler_if_idle()
 
+    def _continue(self, args, session, next_call):
+        # Keep the native call OUTSIDE the refusal handler. No replay, no
+        # intercepted native result, no plugin-side rebuild or ownership claim.
+        claim = token = binding = None
+        result, entered = None, False
+        sid = _safe_identifier(args.get('subagent_id'))
+        refusal = ('Model Router continuation refused: original runtime or route cannot be verified. '
+                   'Do not replace it with a fresh spawn without explicit approval.')
+        try:
+            try:
+                parent = self.get_active_parent()
+                backend = _dispatch_backend(parent)
+                if self.closed or not self._same_home() or sid is None or not _safe_identifier(session) or session != getattr(parent, 'session_id', None):
+                    raise ValueError('unbound')
+                db = getattr(parent, '_session_db', None)
+                db_home = getattr(getattr(db, 'scope', None), 'profile_dir', None)
+                db_path = getattr(db, 'db_path', None)
+                if not isinstance(db_home, (str, Path)) and isinstance(db_path, (str, Path)):
+                    db_home = Path(db_path).parent
+                if isinstance(db_home, (str, Path)) and _canonical_home(db_home) != self.home:
+                    raise ValueError('different native store')
+                row = self.receipts.lookup(sid)
+                if row is None and backend not in (*cr.ROUTED, 'default'):
+                    # A third-party backend owns its own policy. Only pass through an
+                    # exact cached child of that backend, never an unclassified durable row.
+                    cached = _cached_spec(sid)
+                    if not cached or cached['route'].backend != backend:
+                        raise ValueError('unknown route')
+                else:
+                    if not row or row['state'] != 'closed' or backend != row['backend']:
+                        raise ValueError('receipt unavailable')
+                    remaining = max(0, row['budget'] - row['consumed_ms'] / 1000)
+                    if row['budget'] and remaining <= 0:
+                        refusal = 'Model Router continuation refused: the original cumulative runtime budget is exhausted.'
+                        raise ValueError('exhausted')
+                    record = _native_record(self.home, sid)
+                    if (_native_generation(record) != row['native_run'] or cr.digest(record['goal']) != row['goal']
+                            or record['session_id'] != row['session'] or row['owner'] not in record['owners']):
+                        raise ValueError('different native generation')
+                    if not _subagent_registry()._owns_subagent_record({'ancestor_owner_session_ids': record['owners']}, parent):
+                        raise ValueError('not owned')
+                    request = record['route_request']
+                    cached = _cached_spec(sid)
+                    if cached and (cached['session_id'] != row['session'] or cr.digest(cached['goal']) != row['goal']
+                                   or cached['model'] != record['model'] or cached['route'].request != request
+                                   or cached['route'].backend != backend):
+                        raise ValueError('cached spec mismatch')
+                    claim = self.receipts.claim(row)
+                    binding = _DispatchBinding(self, parent, session, total_seconds=remaining, backend=backend, claim=claim)
+                    token = _ACTIVE_DISPATCH.set(binding)
+                    binding.context = contextvars.copy_context()
+                    if remaining:
+                        with self._lock:
+                            self._pending_dispatches.add(id(binding))
+                        self._ensure_scheduler(binding.context)
+                        if self._scheduler is None:
+                            raise ValueError('scheduler unavailable')
+                    if backend in cr.ROUTED:
+                        binding.routed_policies = {record['goal']: (row['slot'], row['budget'])}
+                        # Core's in-process path uses its cached TaskRoute without consulting the
+                        # provider. Re-run its read-only routing decision before the native call.
+                        from agent.subagents import routes, config
+                        task = {'goal': record['goal'], **request}
+                        binding.preflight = True
+                        current, err = routes.resolve_task_routes([task], config._load_config(), parent)
+                        binding.preflight = False
+                        if (err or len(current) != 1 or current[0].error or not binding.validated
+                                or current[0].backend != backend or current[0].creds.get('model') != record['model']
+                                or _native_route(current[0]) != row['native_route']
+                                or (cached and _native_route(cached['route']) != row['native_route'])):
+                            raise ValueError('route or consent changed')
+                    # Resolution can take time. Do not dispatch if an unbound native start,
+                    # disposal, backend switch or competing generation invalidated the claim.
+                    if (self.closed or not self._same_home() or self.get_active_parent() is not parent
+                            or parent.session_id != session or _dispatch_backend(parent) != backend
+                            or self.receipts.lookup(sid) != claim
+                            or _native_generation(_native_record(self.home, sid)) != claim['native_run']):
+                        raise ValueError('dispatch changed')
+            except Exception:
+                return json.dumps({'error': refusal})
+            entered = True
+            result = next_call()
+            return result
+        finally:
+            if binding is not None:
+                binding.closed = True
+                with self._lock:
+                    self._pending_dispatches.discard(id(binding))
+            if token is not None:
+                _ACTIVE_DISPATCH.reset(token)
+            if claim and not (binding and binding.started):
+                # Only a known refusal BEFORE the build is refundable. A lost
+                # response after dispatch may hide a running child.
+                native_error = _response_dict(result) or {}
+                target = 'closed' if ('error' in native_error or not entered) else 'void'
+                try:
+                    self.receipts.move(claim, 'claimed', target)
+                except Exception:
+                    pass  # non-closed on disk is itself a refusal
+            self._stop_scheduler_if_idle()
+
     def on_subagent_start(self, **payload: Any) -> None:
         """Bind IDs from the real native build hook; registration/clock starts later."""
         binding = _ACTIVE_DISPATCH.get()
-        if binding is None or binding.watchdog is not self or self.closed:
+        sid = _safe_identifier(payload.get('child_subagent_id'))
+        if binding is None or binding.watchdog is not self or binding.closed or self.closed:
+            # Scheduler/direct Core starts have no middleware grant. This hook
+            # is an observer, not a way to stop such a native dispatch.
+            if sid and not self.closed and self._same_home():
+                try:
+                    self.receipts.invalidate(sid)
+                except Exception:
+                    pass  # native_run also has to match on a later manual call
             return
         try:
             if (not self._same_home() or self.get_active_parent() is not binding.parent_agent
@@ -464,14 +697,41 @@ class NativeWatchdog:
         subagent_id = _safe_identifier(payload.get("child_subagent_id"))
         if child_session_id is None or subagent_id is None:
             return
+        goal = payload.get('child_goal')
         total_seconds = binding.total_seconds
-        if binding.routed_policies is not None:
-            goal = payload.get('child_goal')
-            if not isinstance(goal, str) or goal not in binding.routed_policies:
+        receipt = None
+        if binding.claim:
+            claim = binding.claim
+            binding.started = True  # never refund an ambiguous build
+            if subagent_id != claim['sid'] or cr.digest(goal) != claim['goal'] or (binding.routed_policies and not binding.validated):
                 return
-            total_seconds = binding.routed_policies[goal][1]
-            if total_seconds == 0:
-                return
+            try:
+                if child_session_id != claim['session'] and _native_tip(self.home, subagent_id, claim['session']) != child_session_id:
+                    return
+                receipt = self.receipts.move(claim, 'claimed', 'running', owner=binding.parent_session_id,
+                                             session=child_session_id, runs=claim['runs'] + 1)
+            except Exception:
+                pass  # still watch this run; the claim can never be spent again
+        else:
+            frozen = None
+            if binding.routed_policies is not None:
+                if not isinstance(goal, str) or goal not in binding.routed_policies:
+                    return
+                total_seconds = binding.routed_policies[goal][1]
+                frozen = binding.decisions.get(goal)
+            elif binding.backend == 'default' and isinstance(goal, str):
+                frozen = dict(backend='default', origin=None, execution='ordinary', slot='ordinary', selector=None,
+                              profile=None, budget=total_seconds, explicit=False, route=None, goal=cr.digest(goal))
+            if frozen:
+                try:
+                    receipt = self.receipts.spawn(subagent_id, frozen, binding.parent_session_id, child_session_id)
+                except Exception:
+                    pass  # evidence failure must not change native spawn semantics
+        if receipt and receipt['state'] == 'running':
+            with self._lock:
+                self._settling[subagent_id] = [receipt, 0]
+        if total_seconds == 0:
+            return
         context = binding.context
         if context is None:
             context = contextvars.copy_context()
@@ -482,7 +742,7 @@ class NativeWatchdog:
             parent_session_id=binding.parent_session_id,
             total_seconds=total_seconds,
             control_context=context.copy(),
-            scope=binding,
+            scope=binding, receipt=receipt,
         )
         with self._lock:
             if self._closed:
@@ -506,12 +766,75 @@ class NativeWatchdog:
         child_session_id = _safe_identifier(payload.get("child_session_id"))
         if parent_session_id is None or child_session_id is None:
             return
+        def same_owner(row):
+            if row['owner'] == parent_session_id:
+                return True
+            # A parent can compress while this child is running. Let Core's
+            # ordinary lineage predicate recognize that SAME owner; do not
+            # pair another parent's stop by child text or current profile.
+            parent = self.get_active_parent()
+            return (getattr(parent, 'session_id', None) == parent_session_id and
+                    _subagent_registry()._owns_subagent_record(
+                        {'ancestor_owner_session_ids': [row['owner']]}, parent))
+        with self._lock:
+            candidates = [item for item in self._settling.values() if item[0]['session'] == child_session_id
+                          and same_owner(item[0])]
+            if len(candidates) == 1:
+                self._settling.pop(candidates[0][0]['sid'], None)
+        if not candidates and self._settling:
+            # Compression can also rotate DURING a run; the hook then has the
+            # tip, not the session seen at build. Never pair by goal or parent alone.
+            try:
+                sid = _session_child(self.home, child_session_id)
+                with self._lock:
+                    item = self._settling.get(sid)
+                if item and same_owner(item[0]) and _native_tip(self.home, sid, item[0]['session']) == child_session_id:
+                    with self._lock:
+                        if self._settling.get(sid) is item:
+                            candidates = [self._settling.pop(sid)]
+            except Exception:
+                pass
+        if len(candidates) == 1:
+            item = candidates[0]
+            self._settle_receipt(item[0], item[1], payload)
         with self._lock:
             for key, watch in list(self._children.items()):
-                if (watch.parent_session_id == parent_session_id
-                        and watch.child_session_id == child_session_id):
+                if ((watch.parent_session_id == parent_session_id or
+                     (len(candidates) == 1 and watch.receipt is candidates[0][0]))
+                        and (watch.child_session_id == child_session_id or
+                             (len(candidates) == 1 and watch.receipt is candidates[0][0]))):
                     self._children.pop(key, None)
         self._stop_scheduler_if_idle()
+
+    def _settle_receipt(self, row, observed_ms, payload):
+        # Core can unregister a child before its abandoned worker has actually
+        # finished. Neither list absence nor a stop-hook duration alone suffices.
+        try:
+            sid = row['sid']
+            ms = payload.get('duration_ms')
+            status = payload.get('child_status')
+            if status not in ('completed', 'failed') or type(ms) is not int or ms <= 0:
+                raise ValueError('ambiguous stop')
+            native = _native_record(self.home, sid)
+            cached = _cached_spec(sid)
+            if (not cached or cached['route'].backend != row['backend'] or native['outcome'] != status
+                    or native['run_origin'] != ('spawn' if row['runs'] == 1 else 'continue')
+                    or native['session_id'] != payload['child_session_id'] or cached['session_id'] != native['session_id']
+                    or row['owner'] not in native['owners'] or cr.digest(native['goal']) != row['goal']
+                    or _native_generation(native) == row['native_run']):
+                raise ValueError('native completion not established')
+            route = _native_route(cached['route']) if row['backend'] in cr.ROUTED else None
+            if row['runs'] > 1 and route != row['native_route']:
+                raise ValueError('route changed')
+            # Core rounds the genuine monotonic duration to centiseconds, then
+            # truncates it to ms. Round outward, never refund those lost fractions.
+            self.receipts.move(row, 'running', 'closed', consumed_ms=row['consumed_ms'] + max(ms + 6, observed_ms),
+                               session=native['session_id'], native_route=route, native_run=_native_generation(native))
+        except Exception:
+            try:
+                self.receipts.move(row, 'running', 'void')
+            except Exception:
+                pass  # running/unknown can never be claimed
 
     def _stop_scheduler_if_idle(self) -> None:
         with self._lock:
@@ -612,6 +935,11 @@ class NativeWatchdog:
                         # Not yet registered means the native child may still be queued.
                         continue
                     watch.registered = True
+                    item = self._settling.get(watch.subagent_id)
+                    running = entry.get('running_seconds')
+                    if (item and item[0] is watch.receipt and entry['status'] == 'running'
+                            and _valid_nonnegative_number(running)):
+                        item[1] = max(item[1], math.ceil(min(2**53, running) * 1000))
                     if watch.deadline is None and entry.get("status") != "queued":
                         running = entry.get("running_seconds")
                         if _valid_nonnegative_number(running):
@@ -663,6 +991,9 @@ class NativeWatchdog:
                     return
                 # A response loss/race must not cause repeated interrupt requests.
                 watch.stop_attempted = True
+                item = self._settling.get(watch.subagent_id)
+                if item and item[0] is watch.receipt:
+                    item[1] = max(item[1], math.ceil(min(2**53, watch.total_seconds) * 1000))
             try:
                 response = self._call_control(watch, "stop")
                 outcome = self._stop_request_outcome(response, watch.subagent_id)
@@ -819,6 +1150,7 @@ class NativeWatchdog:
                 scheduler = self._scheduler
                 self._scheduler = None
                 self._children.clear()
+                self._settling.clear()
             if scheduler is not None:
                 try:
                     scheduler.stop()

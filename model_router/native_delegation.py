@@ -287,10 +287,11 @@ if DelegationProvider is not None:
                 needs_definition = is_custom_slot(slot) and isinstance(custom_entries, dict) and slot in custom_entries
                 route, route_config, profile = resolve_slot_route(self.home, service, slot, custom_spares=needs_definition)
                 budget = task.get('total_timeout_seconds', route_config['slot_timeout_seconds'][slot])
+                from .native_watchdog import verify_provider_binding, frozen_budget, observe_route
+                budget = frozen_budget(task, budget)
                 if not _timeout(budget):
                     raise ValueError('invalid total runtime')
-                from .native_watchdog import verify_routed_binding
-                if not verify_routed_binding(self.home, task.get('goal'), slot, budget):
+                if not verify_provider_binding(self.home, task, slot, budget):
                     raise ValueError('native watchdog dispatch binding unavailable')
                 chain = []
                 if policy is not None:
@@ -300,8 +301,22 @@ if DelegationProvider is not None:
                         if (parsed['custom_fallbacks'][slot]['definition_ref'] != route_config['custom_definition_refs'].get(slot)
                                 or service._store_file_digest() != route_config['custom_store_sha256']):
                             raise ValueError('custom slot spare consent has expired; renew or revoke it')
-                return {'provider': route['provider'], 'model': route['model'], 'reasoning_effort': route['reasoning'],
+                result = {'provider': route['provider'], 'model': route['model'], 'reasoning_effort': route['reasoning'],
                         'label': slot, 'fallback_providers': chain}
+                definition = (route_config.get('custom_definition_refs') or {}).get(slot)
+                if is_custom_slot(slot) and definition is None:
+                    # An OFF spare policy still needs a definition-bound receipt. A missing
+                    # snapshot disables continuation, not a previously legitimate spawn.
+                    try:
+                        snapshot = service.native_route_config(profile, custom_spares=True)
+                        if (snapshot['revision'] == route_config['revision'] and snapshot['slots'][slot] == route
+                                and snapshot['custom_slots'] == route_config['custom_slots']
+                                and service._store_file_digest() == snapshot['custom_store_sha256']):
+                            definition = snapshot['custom_definition_refs'][slot]
+                    except Exception:
+                        definition = None
+                observe_route(task, result, profile, slot, budget, definition)
+                return result
             except _AdvisorOnly as exc:
                 raise DelegationRouteError('Model Router route refused: purpose advise runs only through the ask_advisor tool.') from exc
             except Exception as exc:
@@ -351,13 +366,14 @@ if DelegationProvider is not None:
                 if worker_config_snapshot() is not None:
                     raise ValueError('managed workers are unsupported')
                 service = self.service_factory()
-                _origin(self.home, service)
+                origin = _origin(self.home, service)
                 from .timeouts import read_timeouts
                 budget = task.get('total_timeout_seconds', read_timeouts(self.home).get('delegate_total_seconds'))
+                from .native_watchdog import verify_provider_binding, frozen_budget, observe_route
+                budget = frozen_budget(task, budget)
                 if not _timeout(budget):
                     raise ValueError('invalid total runtime')
-                from .native_watchdog import verify_routed_binding
-                if not verify_routed_binding(self.home, task.get('goal'), 'profile', budget):
+                if not verify_provider_binding(self.home, task, 'profile', budget):
                     raise ValueError('native watchdog dispatch binding unavailable')
                 settings = validate_profile_settings(_settings(config, self.name, {'schema': 1, 'profiles': [], 'default': None}))
                 name = task.get('profile', settings['default'])
@@ -366,7 +382,9 @@ if DelegationProvider is not None:
                 _profile(name)
                 if name not in {p['name'] for p in settings['profiles']} or not _inventory(service, name):
                     raise ValueError('profile is not allowlisted')
-                return {'profile': name, 'label': name}
+                result = {'profile': name, 'label': name}
+                observe_route(task, result, origin, 'profile', budget)
+                return result
             except Exception as exc:
                 raise DelegationRouteError('Profile route refused: verify origin and allowlisted profile settings.') from exc
 
