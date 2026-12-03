@@ -1151,6 +1151,7 @@ for (const afterModel of [false, true]) for (const tamper of ['source-row', 'for
   assert.deepEqual(h.applied.map(stage), afterModel ? ['models'] : [])
   assert.equal(h.calls.filter(call => call.operation === 'apply').length, afterModel ? 1 : 0)
   assert.deepEqual(h.data().profiles.find(row => row.name === 'default').native_delegation.auto_custom_slot_policy, {})
+  if (tamper === 'source-row') assert.equal(Object.values(h.storage.get('native-settings-save-fences-v1', {})).some(record => record.state === 'pending'), false, 'an untransmitted custom step cannot leave a live pending fence')
   if (tamper === 'foreign-unknown-fence') {
     const record = Object.values(h.storage.get('native-settings-save-fences-v1'))[0]
     assert.equal(record.id, 'foreign-owner'); assert.equal(record.state, 'unknown')
@@ -1169,4 +1170,69 @@ test('a one-click model/custom save keeps the independent definition draft visib
   assert.equal(h.byId('custom-slot-1-description').props.value, 'Notes draft')
   assert.match(text(h.tree), /자동으로 다시 불러오지 않았습니다/)
   assert.equal(h.calls.some(call => call.operation === 'custom-slots-preview'), false)
+})
+
+for (const custom of [false, true]) test(`editing a row before deleting it cannot bypass the mixed receiver guard (${custom ? 'custom' : 'builtin'})`, async () => {
+  const h = harness(deletionStatus(3, true, custom)), id = custom ? 'custom:qa' : 'code-complex'
+  h.input(`slot-${id}-spare-model-1`, 'temporary-before-delete')
+  h.click(`slot-${id}-spare-remove-1`)
+  h.input(`slot-${id}-spare-model-1`, 'edited-c')
+  h.click('model-target-all')
+  assert.equal(h.byId('model-section-save').props.disabled, true)
+  assert.match(text(h.tree), /default.*삭제와 다른 체인 편집/)
+  h.byId('model-section-save').props.onClick(); await h.flush()
+  assert.equal(h.calls.length, 0)
+  for (const row of h.data().profiles.filter(row => row.name !== 'claire')) {
+    const map = custom ? row.native_delegation.auto_custom_slot_policy : row.native_delegation.auto_slot_policy
+    assert.deepEqual(map[id].chain.map(route => route.model), ['receiver-only', 'spare-b', 'spare-c'])
+  }
+})
+
+test('the final native status checks an excluded builtin origin, not just its installation', async () => {
+  const h = harness(deletionStatus(3, true)), before = structuredClone(h.data().profiles.find(row => row.name === 'default').native_delegation.auto_slot_policy)
+  h.click('slot-code-complex-spare-remove-1'); h.check('model-target-default', true); h.check('model-target-claire', false)
+  let changed = false
+  h.intercept((op, body, run) => {
+    const pending = Object.values(h.storage.get('native-settings-save-fences-v1', {})).some(f => f.state === 'pending')
+    if (op === 'status' && pending && !changed) {
+      changed = true
+      const dto = h.data().profiles.find(row => row.name === 'claire').native_delegation
+      dto.auto_slot_policy['code-complex'].chain[0].model = 'external-source-edit'; dto.digest = 'f'.repeat(64)
+    }
+    return run()
+  })
+  h.click('model-section-save'); await h.flush()
+  assert.equal(changed, true); assert.equal(h.calls.filter(call => call.operation === 'apply').length, 0)
+  assert.deepEqual(h.data().profiles.find(row => row.name === 'default').native_delegation.auto_slot_policy, before)
+  assert.equal(Object.values(h.storage.get('native-settings-save-fences-v1', {})).some(f => f.state === 'pending'), false)
+})
+
+test('an identified follow-up partial receipt remains visible with applied and remaining targets', async () => {
+  const data = customSpareStatus()
+  for (const row of data.profiles) { row.routing.enabled = true; row.native_delegation.backend = 'model-router-auto'; row.native_delegation.auto_supported = true }
+  const h = harness(data); editCustom(h); h.input('model-main-model', 'next-main'); h.click('model-target-all'); h.check('model-target-claire', false)
+  let updates, partial
+  h.intercept((op, body, run) => {
+    if (op === 'delegation-preview') updates = structuredClone(body.updates)
+    if (op === 'apply' && h.applied.length === 1) {
+      const first = updates[0], rest = updates.slice(1)
+      Object.assign(h.data().profiles.find(row => row.name === first.profile).native_delegation.auto_custom_slot_policy, first.custom_slot_policy_patch)
+      partial = { status: 'partial', plan_id: body.plan_id, revision: h.data().revision,
+        applied: [{ profile: first.profile, key: 'delegation.backends.model-router-auto.slot_policy' }],
+        remaining: rest.map(row => ({ profile: row.profile, key: 'delegation.backends.model-router-auto.slot_policy' })) }
+      return partial
+    }
+    return run()
+  })
+  const oldClick = h.byId('model-section-save').props.onClick
+  h.click('model-section-save'); await h.flush()
+  assert.ok(partial)
+  assert.match(text(h.tree), /일부만 저장했습니다/)
+  assert.doesNotMatch(text(h.tree), /‘사용자지정 예비 모델’: 저장 결과를 확인할 수 없습니다/)
+  const details = [...walk(h.tree)].filter(node => node.type === 'pre').map(node => text(node))
+    .find(value => value.includes('사용자지정 예비 모델') && value.includes('remaining'))
+  assert.ok(details, 'both successful and partial receipts must be available in details')
+  assert.deepEqual(JSON.parse(details)['사용자지정 예비 모델'], partial)
+  oldClick(); await h.flush()
+  assert.equal(h.calls.filter(call => call.operation === 'apply').length, 2, 'partial results must never be replayed')
 })

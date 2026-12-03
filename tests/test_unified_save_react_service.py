@@ -1,0 +1,239 @@
+"""One-click save through RouterPage, real Python plans/receipts, and temporary profile YAML.
+
+Run with Node and a Hermes checkout with Desktop's React/ReactDOM/jsdom dependencies
+(HERMES_DESKTOP_SOURCE_ROOT or HERMES_AGENT_ROOT). No network, gateway, or real profiles.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from threading import Event, Timer
+
+import pytest
+
+pytest.importorskip('agent.delegation_provider', reason='Hermes delegation SDK is required')
+from model_router import native_settings as ns
+from model_router.yaml_compat import yaml
+from tests.test_native_service import fixture, get_path  # noqa: F401 (dependency of spares)
+from tests.test_custom_slot_spares import ON, QA, custom_block, spares  # noqa: F401 (pytest fixture)
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = ROOT / 'tests/fixtures/unified-save-react-driver.mjs'
+BUILTIN = 'code-complex'
+
+
+@pytest.fixture(scope='module')
+def desktop_runtime():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node is required for the real React save driver')
+    core = os.getenv('HERMES_DESKTOP_SOURCE_ROOT') or os.getenv('HERMES_AGENT_ROOT')
+    if not core or not (package := Path(core) / 'apps/desktop/package.json').is_file():
+        pytest.skip('Set HERMES_DESKTOP_SOURCE_ROOT or HERMES_AGENT_ROOT to a Desktop source checkout')
+    return node, package.resolve()
+
+
+@pytest.fixture(autouse=True)
+def isolated_environment(tmp_path, monkeypatch):
+    # The service fixture already uses an explicit temp root. Confine any SDK home lookups too.
+    for name in ('HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'HERMES_HOME', 'XDG_CONFIG_HOME'):
+        monkeypatch.setenv(name, str(tmp_path / 'home'))
+    monkeypatch.delenv('NODE_OPTIONS', raising=False)
+    monkeypatch.delenv('NODE_PATH', raising=False)
+
+
+def chain(*models):
+    return {'mode': 'custom', 'chain': [{'provider': 'fixture', 'model': m} for m in models]}
+
+
+class SaveSession:
+    def __init__(self, spares, scenario):
+        self.service, calls, self.writer = spares
+        self.scenario = scenario
+        self.changed_origin = False
+        self.plans = {}
+        self.attempts = []  # Count dispatches even if a service call raises or returns partial.
+        self.receipts = []
+        self.result = None
+        self.service.initialize(['default', 'p1', 'p2'])
+        self.refs = self.service._custom_slot_snapshot()[2]
+        self.before = {}
+        for profile, first in [('default', 'a'), ('p1', 'x'), ('p2', 'y')]:
+            path = self.service._profile_home(profile) / 'plugins/model-router/model_router/service.py'
+            path.write_bytes((ROOT / 'model_router/service.py').read_bytes())
+            self.writer(profile, ns.KEY_BACKEND, 'model-router')
+            initial = chain(first, 'b', 'c')
+            builtin = ns.build_slot_policy_block(profile, {**ns.default_slot_policy(), BUILTIN: initial},
+                                                 True, backend='model-router')
+            block = custom_block(builtin, origin=profile, patch={QA['id']: initial}, refs=self.refs)
+            self.writer(profile, ns.KEY_POLICY, block)
+            self.before[profile] = self.config_bytes(profile)
+        calls.clear()
+
+    def config_bytes(self, profile):
+        return (self.service._profile_home(profile) / 'config.yaml').read_bytes()
+
+    def config(self, profile):
+        return yaml.safe_load(self.config_bytes(profile))
+
+    def policy(self, profile):
+        return get_path(self.config(profile), ns.KEY_POLICY)
+
+    def persisted_chain(self, profile):
+        policy = self.policy(profile)
+        row = (policy['fallbacks'][BUILTIN] if self.scenario.endswith('-builtin')
+               else policy['custom_fallbacks'][QA['id']])
+        return row['chain']
+
+    def change_origin(self):
+        assert not self.changed_origin
+        policy = self.policy('default')
+        if self.scenario.endswith('-builtin'):
+            updated = ns.patch_slot_policy_block('default', policy, {BUILTIN: ON}, True, backend='model-router')
+        else:
+            updated = custom_block(policy, origin='default', patch={QA['id']: ON}, refs=self.refs)
+        self.writer('default', ns.KEY_POLICY, updated)
+        self.changed_origin = True
+
+    def dispatch(self, op, body, phase):
+        if op in ('init', 'status'):
+            if (op == 'status' and phase == 'pending' and not self.changed_origin and
+                    (self.scenario.startswith('race-') or self.scenario == 'after-model-custom')):
+                # After preview, while the last status response is outstanding. Source is NOT a target.
+                self.change_origin()
+            return self.service.status()
+        previews = {'preview': self.service.preview, 'delegation-preview': self.service.delegation_preview,
+                    'fallback-preview': self.service.fallback_preview}
+        if op in previews:
+            plan = previews[op](body)
+            self.plans[plan['plan_id']] = op
+            return plan
+        if op == 'apply':
+            plan_id = body['plan_id']
+            kind = self.plans[plan_id]
+            self.attempts.append(kind)
+            if self.scenario == 'partial-custom' and kind == 'delegation-preview':
+                def change_after_p1(profile, key, value):
+                    self.writer(profile, key, value)
+                    if profile == 'p1' and key == ns.KEY_POLICY and not self.changed_origin:
+                        self.change_origin()
+                self.service.writer = change_after_p1
+            receipt = self.service.apply(plan_id)
+            self.receipts.append(receipt)
+            return receipt
+        assert op == 'end' and self.result is None, op
+        self.result = body
+        return {}
+
+
+def drive(session, runtime, tmp_path):
+    node, package = runtime
+    args = [node, '--max-old-space-size=1024', str(DRIVER), session.scenario,
+            str(ROOT / 'desktop/plugin.js'), str(package)]
+    # Do not block on a full stderr pipe or leave a stuck child on a failed assertion / timeout.
+    with (tmp_path / 'driver.stderr').open('w+b') as errors, subprocess.Popen(
+        args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, encoding='utf-8', cwd=tmp_path,
+    ) as proc:
+        expired = Event()
+
+        def expire():
+            expired.set()
+            proc.kill()  # This child only; the driver does not spawn descendants.
+
+        timer = Timer(120, expire)
+        timer.start()
+        try:
+            for line in proc.stdout:
+                req = json.loads(line)
+                response = session.dispatch(req['op'], req['body'], req['phase'])
+                proc.stdin.write(json.dumps(response, separators=(',', ':')) + '\n')
+                proc.stdin.flush()
+            proc.wait()
+        finally:
+            timer.cancel()
+            timer.join()
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+        errors.seek(0)
+        diagnostic = errors.read().decode('utf-8', errors='replace')
+        assert not expired.is_set(), f'React save driver exceeded 120 seconds: {diagnostic}'
+        if proc.returncode == 77 and session.result is None:
+            pytest.skip(diagnostic.strip())
+        assert proc.returncode == 0, diagnostic
+        assert session.result is not None, 'Driver exited without reporting React state'
+
+
+@pytest.fixture
+def run_save(desktop_runtime, spares, tmp_path):
+    def run(scenario):
+        session = SaveSession(spares, scenario)
+        drive(session, desktop_runtime, tmp_path)
+        return session
+    return run
+
+
+@pytest.mark.parametrize('slot', ['builtin', 'custom'])
+def test_mixed_delete_and_edit_names_receiver_and_writes_nothing(run_save, slot):
+    save = run_save('mixed-' + slot)
+    assert save.attempts == []
+    assert save.config_bytes('p1') == save.before['p1']
+    assert any('p1' in alert for alert in save.result['alerts']), save.result
+
+
+@pytest.mark.parametrize('slot', ['builtin', 'custom'])
+def test_final_status_rechecks_excluded_origin(run_save, slot):
+    save = run_save('race-' + slot)
+    assert save.changed_origin, 'Did not reach the pending native status read'
+    assert save.attempts == []
+    assert save.config_bytes('p1') == save.before['p1']
+
+
+@pytest.mark.parametrize('scenario', ['after-model-custom', 'foreign-custom'])
+def test_unstarted_custom_step_releases_only_its_own_pending_fence(run_save, scenario):
+    save = run_save(scenario)
+    assert save.attempts == ['preview']
+    assert [r['status'] for r in save.receipts] == ['applied']
+    assert save.config('p1')['model']['default'] == 'next-main'
+    assert save.policy('p1') == get_path(yaml.safe_load(save.before['p1']), ns.KEY_POLICY)
+    if scenario == 'after-model-custom':
+        assert save.changed_origin
+        assert not any(f['state'] == 'pending' for f in save.result['fences'].values())
+    else:
+        foreign = save.result['foreign']
+        assert foreign and foreign['state'] == 'unknown' and foreign['id'] == 'other-save'
+        assert save.result['fences'][foreign['scopeKey']] == foreign
+
+
+def test_partial_custom_receipt_survives_in_react_details_without_retry(run_save):
+    save = run_save('partial-custom')
+    assert save.changed_origin
+    assert save.attempts == ['preview', 'delegation-preview']
+    assert [r['status'] for r in save.receipts] == ['applied', 'partial']
+    assert save.persisted_chain('p1') == chain('x', 'c')['chain']
+    assert save.policy('p2') == get_path(yaml.safe_load(save.before['p2']), ns.KEY_POLICY)
+    models, partial = save.receipts
+    assert partial['applied'] == [{'profile': 'p1', 'key': ns.KEY_POLICY}]
+    assert partial['remaining'] == [{'profile': 'p2', 'key': ns.KEY_POLICY}]
+    # Compare with the *actual* two service receipts, not independently synthesized DTOs.
+    details = save.result['details']
+    assert details and models in details.values() and partial in details.values(), details
+
+
+@pytest.mark.parametrize('slot', ['builtin', 'custom'])
+def test_cancel_blank_add_preserves_receiver_survivors(run_save, slot):
+    save = run_save('blank-' + slot)
+    assert save.attempts == ['delegation-preview'] and save.receipts[0]['status'] == 'applied'
+    assert save.persisted_chain('p1') == chain('x', 'c')['chain']
+    assert save.config_bytes('default') == save.before['default']
+
+
+def test_model_and_custom_spare_save_preserves_unsaved_definition_editor(run_save):
+    save = run_save('definition')
+    assert save.attempts == ['preview', 'delegation-preview']
+    assert [r['status'] for r in save.receipts] == ['applied', 'applied']
+    assert save.config('default')['model']['default'] == 'next-main'
+    assert save.persisted_chain('default') == chain('a', 'c')['chain']
+    assert save.result['notes'] == ['notes', 'NOTES', 'Draft description']
+    assert 'custom:notes' not in {row['id'] for row in save.service._load_store()['custom_slots']}

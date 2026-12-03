@@ -2564,7 +2564,7 @@ function removedSpareEntry(before, after, receiver, removed, label) {
   let at = 0
   for (const route of before.chain) if (at < after.chain.length && sameValue(route, after.chain[at])) at++
   if (after.chain.length >= before.chain.length || at !== after.chain.length) {
-    if (recorded.some(row => before.chain.some(route => sameValue(row, route))) && !sameValue(before, receiver)) {
+    if (recorded.length && !sameValue(before, receiver)) {
       throw new Error(`${label}: 삭제와 다른 체인 편집이 섞여 대상별 대응을 확인할 수 없습니다. 전체 복사 의도를 명시하거나 각 프로필에서 확인하세요.`)
     }
     return after
@@ -4909,12 +4909,13 @@ function RouterPage({ ctx: pluginContext }) {
       if (checkpoint !== undefined && (!PREPARATION_ID_RE.test(snapshot.nativeBaseIdentity || '') ||
           data?.readiness_context?.base_identity !== snapshot.nativeBaseIdentity)) throw new Error('연결된 설치가 바뀌었습니다. 저장하지 않은 단계는 중단했습니다. 원래 연결에서 상태를 다시 불러오세요.')
     }
-    const freshRoot = async (revision = snapshot.revision, expectedDigests = null) => {
+    const freshRoot = async (revision = snapshot.revision, expectedDigests = null, checkNative = false) => {
       if (checkpoint === undefined) return
       assertRoot(statusDataRef.current)
       const data = await ctx.rest('/status')
       if (!isSaveCurrent(snapshot, token)) throw new Error('저장 도중 연결 또는 프로필이 바뀌었습니다.')
       assertRoot(data)
+      if (checkNative && !nativeDelegationSnapshotCurrent(snapshot, data)) throw new Error('원본 또는 선택한 프로필의 설정이 바뀌었습니다. 적용하지 않았습니다.')
       if (intent) {
         const checked = compareCustom(data, revision, checkpoint)
         if (expectedDigests && !sameValue(checked.digests, expectedDigests)) throw new Error('원본 또는 적용 대상의 설정이 바뀌었습니다.')
@@ -4998,7 +4999,7 @@ function RouterPage({ ctx: pluginContext }) {
         await freshCustom(snapshot.revision, checkpoint)
         assertFence()
       }
-      if (checkpoint !== undefined) await freshRoot(snapshot.revision, custom ? rawPrepared.digests : null)
+      if (checkpoint !== undefined) await freshRoot(snapshot.revision, custom ? rawPrepared.digests : null, nativeWrite)
             assertWriteBoundary(nativeWrite || custom)
             applyStarted = true
       applyPhaseRef.current = 'apply'
@@ -5028,6 +5029,7 @@ function RouterPage({ ctx: pluginContext }) {
       for (let index = 0; index < followUps.length && !failure; index++) {
         const step = followUps[index]
         let started = false
+        let failedReceipt = null
         try {
           if (intent) assertFence()
           if (checkpoint !== undefined) await freshRoot(revision)
@@ -5044,11 +5046,12 @@ function RouterPage({ ctx: pluginContext }) {
             beginFence(plan.plan_id, intent.targets)
           } else if (intent) assertFence()
           if (checkpoint !== undefined) await freshRoot(revision, step.custom ? nextRaw.digests : null)
-                    assertWriteBoundary(step.custom)
-                    started = true
+          assertWriteBoundary(step.custom)
+          started = true
           const result = await ctx.rest('/apply', { method: 'POST', body: { plan_id: plan.plan_id }, timeoutMs: 180000 })
           if (!isSaveCurrent(snapshot, token)) throw new Error('저장 도중 연결 또는 프로필이 바뀌었습니다.')
           if (isPartialReceipt(result) || !['applied', 'no_change'].includes(result?.status)) {
+            if (isPartialReceipt(result) && result?.plan_id === plan.plan_id) failedReceipt = result
             if (step.custom) settleFence(result)
             throw new Error(result?.error || (isPartialReceipt(result) ? '일부만 반영된 결과입니다.' : '적용 결과를 확인할 수 없습니다.'))
           }
@@ -5064,7 +5067,10 @@ function RouterPage({ ctx: pluginContext }) {
           if (started && step.custom && ownPendingFence()) {
             writeNativeSaveFence(pluginContext.storage, snapshot.scopeKey, { ...nativeFenceRecord, state: 'unknown' }, nativeFenceRecord.id)
           }
-          failure = { index, step, started, error }
+          if (!started && step.custom && ownPendingFence()) {
+            if (writeNativeSaveFence(pluginContext.storage, snapshot.scopeKey, null, nativeFenceRecord.id)) nativeFenceRecord = null
+          }
+          failure = { index, step, started, error, receipt: failedReceipt }
         }
       }
       if (!failure) {
@@ -5079,8 +5085,10 @@ function RouterPage({ ctx: pluginContext }) {
         const rest = followUps.slice(failure.index + 1).map(step => `‘${step.label}’`)
         const notStarted = rest.length ? ` ${rest.join(', ')}: 시작하지 않았습니다.` : ''
         const reason = `(사유: ${failure.error?.message || '알 수 없는 오류'})`
-        setApplyOutcome({ kind: 'partial', result: Object.fromEntries(done.map(item => [item.label, item.receipt])),
-          message: conflict
+        setApplyOutcome({ kind: 'partial', result: Object.fromEntries([...done.map(item => [item.label, item.receipt]), ...(failure.receipt ? [[failure.step.label, failure.receipt]] : [])]),
+          message: failure.receipt
+            ? `${saved} ‘${failure.step.label}’: 일부만 저장했습니다. 세부 결과에서 반영된 프로필·설정과 남은 항목을 확인하세요.${notStarted} 자동으로 다시 적용하지 않습니다. 상태를 새로고침해 실제 반영 여부를 확인하세요.`
+            : conflict
             ? `${saved} ${externalChangeStepMessage(conflict, failure.step.label)}${notStarted}`
             : failure.started
               ? `${saved} ‘${failure.step.label}’: 저장 결과를 확인할 수 없습니다.${notStarted} 다시 저장하지 말고 상태를 새로고침해 실제 반영 여부를 확인하세요. ${reason}`
