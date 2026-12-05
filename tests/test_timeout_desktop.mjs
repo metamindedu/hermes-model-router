@@ -245,6 +245,8 @@ test('the page shows one minute field per task slot; a slot without its own limi
   assert.equal(advise.type, 'div')
   assert.equal(advise.props.onChange, undefined)
   assert.match(text(advise), /약 5분 목표/)
+  assert.match(text(advise), /Hermes의 일반 도구 시간 제한/)
+  assert.doesNotMatch(text(advise), /결과가 나올 때까지 기다립니다/)
   const copy = text(h.tree)
   for (const phrase of [
     '작업별 실행 시간 제한', '작업 슬롯별 제한', '비우면 2시간 (기본값) · 0은 제한 없음', '기본값(2시간)이 적용되고',

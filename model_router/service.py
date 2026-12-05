@@ -2213,6 +2213,27 @@ class Service:
         profile = self._require_profile(profile)
         return self._routing_config_from_store(profile, self._load_store())
 
+    def routing_prompt_custom_slots(self, profile: str) -> list[dict[str, str]]:
+        """Read current ordered definitions for the bound profile's optional prompt hint.
+
+        The section has no pinned tool schema. Check the saved backend only as a
+        conservative visibility gate, not as evidence of an available tool or route.
+        Read the routing switch and definitions from the same saved snapshot.
+        """
+        if profile != self.active_profile():
+            return []
+        backend = self._read_key(profile, "delegation.backend")
+        if not isinstance(backend, str) or backend.strip().lower() not in ("model-router", "model-router-auto"):
+            return []
+        stored = self._load_store()
+        if not stored or not stored.get("custom_slots"):
+            return []
+        entry = stored["profiles"].get(profile)
+        routing = entry["routing"] if entry is not None else self._initial_routing(profile)
+        if not self._routing_enabled(profile, routing):
+            return []
+        return stored["custom_slots"]
+
     def _routing_config_from_store(self, profile: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         custom = (stored or {}).get("custom_slots") or []
         entry = stored["profiles"].get(profile) if stored else None

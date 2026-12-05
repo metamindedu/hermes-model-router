@@ -64,6 +64,7 @@ def plugin(monkeypatch):
     package.__path__ = []
     monkeypatch.setitem(sys.modules, package.__name__, package)
     # The always-on prompt section is exercised through its real module.
+    load(package.__name__ + ".slots", ROOT / "model_router/slots.py")
     load(package.__name__ + ".prompt_policy", ROOT / "model_router/prompt_policy.py")
     state = {"enabled": True, "started": 0, "bound": []}
     class Service:
@@ -73,6 +74,9 @@ def plugin(monkeypatch):
             if state.get('enabled_error'):
                 raise TypeError('enabled read failed')
             return state["enabled"]
+        def routing_prompt_custom_slots(self, profile):
+            state.setdefault('prompt_reads', []).append(profile)
+            return state.get('saved_slots', []) if state['enabled'] and profile == self.active_profile() else []
         def fallback_preview(self, body):
             state['fallback_body'] = body
             return {'plan_id': 'f' * 32, 'changes': [], 'warnings': []}
@@ -215,11 +219,16 @@ def test_fast_registration_is_independent_of_routing_opt_in(plugin):
     assert len(tools) == 1 and tools[0]["check_fn"]()
 
 
+def _prompt_sections(state):
+    return {section_id: (content, kwargs) for ((section_id, content), kwargs) in state['sections']}
+
+
 def test_enabled_profile_registers_always_on_routing_policy_section(plugin):
     mod, ctx, state, _, _ = plugin
     mod.register(ctx)
-    [((section_id, content), kwargs)] = state['sections']
-    assert section_id == 'model-router.routing-policy'
+    sections = _prompt_sections(state)
+    assert list(sections) == ['model-router.routing-policy', 'model-router.routing-policy.custom-slots']
+    content, kwargs = sections['model-router.routing-policy']
     assert kwargs == {'position': 'after_memory', 'max_chars': 4000}
     text = content({'platform': 'desktop'})
     assert len(text) <= 4000
@@ -232,10 +241,31 @@ def test_enabled_profile_registers_always_on_routing_policy_section(plugin):
     assert content({'platform': 'subagent'}) == ''
 
 
+def test_start_policy_lists_all_builtin_names_and_real_call_selectors(plugin):
+    mod, ctx, state, _, _ = plugin
+    mod.register(ctx)
+    content, _ = _prompt_sections(state)['model-router.routing-policy']
+    text = content({'platform': 'desktop'})
+    summary, guide = text.split('\n\nBuilt-in roles ', 1)
+    assert 'Main implements small, bounded changes directly' in summary
+    assert 'a `preliminary-review` child is not a substitute' in summary
+    assert 'delegation criteria above still apply' in guide
+    assert "use only tools and selectors this session offers" in guide
+    assert guide.splitlines()[1:] == [
+        '- 설계 (`plan`): plan architecture or workflow.',
+        '- 코드 · 복잡 (`implementation`): implement difficult or cross-file changes.',
+        '- 코드 · 간단 (`mechanical`): apply an established pattern or run repeatable engineering checks.',
+        '- 검증 · 간단 (`preliminary-review`): perform light or preliminary verification.',
+        '- 검증 · 복잡 (`semantic-final` / `independent-review`): perform semantic final or independent review.',
+        '- 컴퓨터 유즈 (`computer-use`): operate a browser or desktop screen directly.',
+        '- 조언 (`ask_advisor` only, not `delegate_task`): give read-only advice at a decision point.',
+    ]
+
+
 def test_section_follows_routing_toggle_without_reregistration(plugin):
     mod, ctx, state, _, _ = plugin
     mod.register(ctx)
-    [((_, content), _)] = state['sections']
+    content, _ = _prompt_sections(state)['model-router.routing-policy']
     assert content({'platform': 'desktop'}) != ''
     state['enabled'] = False
     assert content({'platform': 'desktop'}) == ''
@@ -247,9 +277,26 @@ def test_disabled_profile_registers_an_inactive_section(plugin):
     mod, ctx, state, _, _ = plugin
     state['enabled'] = False
     mod.register(ctx)
-    [((section_id, content), _)] = state['sections']
-    assert section_id == 'model-router.routing-policy'
+    sections = _prompt_sections(state)
+    content, _ = sections['model-router.routing-policy']
     assert content({'platform': 'desktop'}) == ''
+    assert sections['model-router.routing-policy.custom-slots'][0]({'platform': 'desktop', 'profile_name': 'claire'}) == ''
+
+
+def test_custom_prompt_callback_scopes_profile_and_reads_only_at_render(plugin):
+    mod, ctx, state, _, _ = plugin
+    mod.register(ctx)
+    content, kwargs = _prompt_sections(state)['model-router.routing-policy.custom-slots']
+    assert kwargs == {'position': 'after_memory', 'max_chars': 4000}
+    assert 'prompt_reads' not in state
+    assert content({'platform': 'subagent', 'profile_name': 'claire'}) == ''
+    assert 'prompt_reads' not in state
+    state['saved_slots'] = [{'id': 'custom:fixture', 'label': 'Fixture', 'description': 'Read-only fixture appraisal'}]
+    assert content({'platform': 'desktop', 'profile_name': 'other'}) == ''
+    text = content({'platform': 'desktop', 'profile_name': 'claire'})
+    assert 'custom:fixture' in text and 'Read-only fixture appraisal' in text
+    assert state['prompt_reads'] == ['other', 'claire']
+    assert state['bound'][-1] == 'token'
 
 
 def test_section_api_absence_never_blocks_registration(plugin):
@@ -285,6 +332,6 @@ def test_section_manager_failure_does_not_block_registration(plugin):
 def test_section_predicate_failure_hides_policy(plugin):
     mod, ctx, state, _, _ = plugin
     mod.register(ctx)
-    [((_, content), _)] = state['sections']
+    content, _ = _prompt_sections(state)['model-router.routing-policy']
     state['enabled_error'] = True
     assert content({'platform': 'desktop'}) == ''

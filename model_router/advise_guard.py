@@ -47,11 +47,9 @@ READ_ONLY_TOOLS = frozenset({
     "read_file", "search_files", "web_search", "web_extract", "skill_view", "skills_list", "vision_analyze",
 })
 ADVISE_TARGET_SECONDS = 300
-# The advisor has no fixed per-call runtime cap: about five minutes is the target, not a limit.
-# The native task carries 0 (no plugin total), and the host's generic tool deadline is raised by the
-# per-tool deadline floor below so a long-but-valid consultation can finish and return its result.
+# Five minutes is a target. The native task has no plugin total; Hermes still
+# applies its ordinary tool deadline and other host limits.
 ADVISE_TIMEOUT_SECONDS = 0
-ADVISE_DEADLINE_FLOOR_SECONDS = 24 * 60 * 60
 # Bindings are process-wide so a reload keeps blocking a released advisor child.
 # They are bounded: an in-flight call's ids stay pinned, completed ids expire
 # after a generous continuation window, and each profile keeps at most this many
@@ -572,8 +570,8 @@ SCHEMA = {
         "sparingly: before committing to an approach, after the same failure twice, or before declaring a hard task "
         "done. The advisor is read-only (it can read files and look things up but cannot change anything) and does "
         "not see this conversation, so put the decision, what you tried, the evidence and the relevant absolute paths "
-        "or excerpts in context. About five minutes is the target, but there is no fixed five-minute cut-off: "
-        "the call waits for the advisor to finish and returns its answer even when that takes longer. If the advise slot runs "
+        "or excerpts in context. About five minutes is the target, not a plugin cutoff. The call follows Hermes's "
+        "ordinary tool deadline. If the advise slot runs "
         "on your own model the call is skipped; decide yourself. A delegated child at the delegation depth limit "
         "cannot ask. Advice is input, not approval or verified fact."
     ),
@@ -600,31 +598,6 @@ def _run_delegation(request: dict[str, Any], parent: Any, kwargs: Mapping[str, A
     context = {name: kwargs.get(name) or "" for name in ("task_id", "tool_call_id", "turn_id", "api_request_id", "conversation_id")}
     return run_tool_execution_middleware("delegate_task", request, terminal,
                                          session_id=getattr(parent, "session_id", "") or "", **context)
-
-
-def advisor_deadline_floor(_args: Mapping[str, Any] | None = None) -> float:
-    """How long one advisor call may legitimately block, for the host's generic tool deadline."""
-    return float(ADVISE_DEADLINE_FLOOR_SECONDS)
-
-
-def _install_advisor_deadline_floor(handler: Any, *, scope: str | None = None) -> bool:
-    """Raise the host's generic tool deadline for this one tool, without a core patch.
-
-    ``PluginContext.register_tool`` does not yet forward ``ToolEntry.deadline_floor``, but the
-    registry entry supports it for plugin tools. Set it only on the entry that still holds this
-    exact handler; if the field is unavailable, fail open to the host's generic deadline.
-    """
-    try:
-        from tools.registry import registry
-
-        entry = registry.get_entry(TOOL_NAME, scope=scope) if scope else registry.get_entry(TOOL_NAME)
-        if entry is None or getattr(entry, "handler", None) is not handler or not hasattr(entry, "deadline_floor"):
-            return False
-        entry.deadline_floor = advisor_deadline_floor
-        return True
-    except Exception:
-        logger.debug("advisor deadline floor unavailable", exc_info=True)
-        return False
 
 
 def register_advise_guard(ctx: Any, home: str | Path, *, routing_enabled: Callable[[], bool] = lambda: False,
@@ -664,8 +637,6 @@ def register_advise_guard(ctx: Any, home: str | Path, *, routing_enabled: Callab
                 except Exception:
                     pass
         logger.warning("advisor guard hooks could not be registered; ask_advisor stays unavailable")
-    handler = guard.tool
-    ctx.register_tool(name=TOOL_NAME, toolset="model_router", schema=SCHEMA, handler=handler,
+    ctx.register_tool(name=TOOL_NAME, toolset="model_router", schema=SCHEMA, handler=guard.tool,
                       check_fn=guard.available)
-    _install_advisor_deadline_floor(handler, scope=getattr(getattr(ctx, "_manager", None), "scope_key", None))
     return guard

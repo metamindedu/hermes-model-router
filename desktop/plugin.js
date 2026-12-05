@@ -5595,7 +5595,7 @@ function RouterPage({ ctx: pluginContext }) {
   const slotTimeoutFields = taskSlots().map(slot => slot.fixedLimit
     ? jsxs('div', { id: `slot-timeout-${slot.id}`, style: styles.field, children: [
       jsx('span', { style: styles.fieldName, children: slot.label }),
-      jsx('span', { style: { ...styles.hint, paddingBlock: '0.45rem' }, children: '약 5분 목표 · ask_advisor 도구가 호출마다 정합니다. 더 걸리면 결과가 나올 때까지 기다립니다. 이 화면에서는 바꾸지 않습니다.' })
+      jsx('span', { style: { ...styles.hint, paddingBlock: '0.45rem' }, children: '약 5분 목표 · Hermes의 일반 도구 시간 제한을 따릅니다. 이 화면에서는 바꾸지 않습니다.' })
     ] }, slot.id)
     : jsx(TimeoutField, {
       id: `slot-timeout-${slot.id}`,
@@ -5607,7 +5607,7 @@ function RouterPage({ ctx: pluginContext }) {
       disabled: timeoutFieldsLocked,
       describedBy: 'timeout-policy-explanation'
     }, slot.id))
-  const timeoutSettingsSection = section('작업별 실행 시간 제한', `불러온 프로필의 일반 위임 작업과 작업 슬롯마다의 실행 시간 제한을 분 단위로 편집하고, 아래 시간 제한 적용 대상에 저장합니다. 슬롯 칸을 비워 두면 기본값(${defaultSlotSeconds === null ? '확인할 수 없음' : timeoutDurationText(defaultSlotSeconds)})이 적용되고, 0은 제한하지 않습니다. 조언 슬롯은 약 5분을 목표로 하며, 더 걸리면 결과가 나올 때까지 기다립니다. 모델·라우팅·폴백 적용 대상과는 독립적입니다.`, jsxs('div', {
+  const timeoutSettingsSection = section('작업별 실행 시간 제한', `불러온 프로필의 일반 위임 작업과 작업 슬롯마다의 실행 시간 제한을 분 단위로 편집하고, 아래 시간 제한 적용 대상에 저장합니다. 슬롯 칸을 비워 두면 기본값(${defaultSlotSeconds === null ? '확인할 수 없음' : timeoutDurationText(defaultSlotSeconds)})이 적용되고, 0은 제한하지 않습니다. 조언 슬롯은 약 5분을 목표로 하며, Hermes의 일반 도구 시간 제한을 따릅니다. 모델·라우팅·폴백 적용 대상과는 독립적입니다.`, jsxs('div', {
     style: { display: 'flex', flexDirection: 'column', gap: '0.8rem' },
     children: [
       jsx('p', { id: 'timeout-policy-explanation', role: 'note', style: styles.hint, children: '작업을 얼마나 오래 실행할지 분 단위로 정합니다. 0은 전체 실행 시간을 제한하지 않습니다. 제한에 도달하면 중단을 요청하지만, 실제로 멈추기까지 시간이 걸릴 수 있습니다. 응답 대기 같은 Hermes의 다른 제한은 그대로 유지됩니다.' }),
@@ -7044,7 +7044,7 @@ export function ProfileJobsPanel({ ctx, scope, observer, executionData, refreshE
 export default {
   id: PLUGIN_ID,
   name: '모델 및 라우팅',
-  version: '0.20.1',
+  version: '0.20.2',
   defaultEnabled: false,
   register(ctx) {
     preparationStorage = ctx.storage || null

@@ -149,7 +149,8 @@ def register(ctx):
     # re-checks the current setting at render time, so toggling routing between
     # sessions never leaves a stale policy.
     from .model_router.prompt_policy import register_routing_policy_section
-    register_routing_policy_section(ctx, enabled)
+    register_routing_policy_section(ctx, enabled, lambda info: scoped(
+        lambda service: service.routing_prompt_custom_slots(info.get("profile_name", ""))))
 
     def handler(args, **kwargs):
         try:
