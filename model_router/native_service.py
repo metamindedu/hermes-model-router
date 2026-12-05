@@ -123,7 +123,14 @@ def _custom_policy_code_signature(service, profile: str, code: str | None) -> st
                                    CUSTOM_SLOT_POLICY_SCHEMA, known_source=True)
 
 
-def _feature_code_signature(service, profile, code, names, marker, expected, *, known_source=False):
+def slot_generation_reader_signature(service, profile: str) -> str | None:
+    """Shared-store compatibility depends on installed bytes, not profile activation."""
+    return _feature_code_signature(service, profile, None,
+        ('slots', 'native_delegation', 'native_settings', 'native_service', 'service'),
+        None, None, known_source=True, source_only=True)
+
+
+def _feature_code_signature(service, profile, code, names, marker, expected, *, known_source=False, source_only=False):
     """Feature-specific installed code declaration, never importing foreign modules.
 
     General native support also accepts pre-auto packages. Require the coordinated
@@ -131,7 +138,7 @@ def _feature_code_signature(service, profile, code, names, marker, expected, *, 
     refuse alternate import-loader candidates rather than inspecting the wrong .py.
     This is on-disk capability, not current-session registration proof.
     """
-    if code is None:
+    if (source_only and not known_source) or (not source_only and code is None):
         return None
     root = service._profile_home(profile) / 'plugins/model-router/model_router'
     suffixes = tuple(set((*BYTECODE_SUFFIXES, *EXTENSION_SUFFIXES, '.pyd')))
@@ -150,21 +157,22 @@ def _feature_code_signature(service, profile, code, names, marker, expected, *, 
                 reference = Path(__file__).with_name(name + '.py').read_bytes()
                 if data.replace(b'\r\n', b'\n') != reference.replace(b'\r\n', b'\n'):
                     return None
-            tree = ast.parse(data.decode('utf-8-sig'))
-            markers = [node for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign))
-                       and any(isinstance(target, ast.Name) and target.id == marker
-                               for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))]
-            if (len(markers) != 1 or not isinstance(markers[0].value, ast.Constant)
-                    or type(markers[0].value.value) is not type(expected) or markers[0].value.value != expected):
-                return None
+            if not source_only:
+                tree = ast.parse(data.decode('utf-8-sig'))
+                markers = [node for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign))
+                           and any(isinstance(target, ast.Name) and target.id == marker
+                                   for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))]
+                if (len(markers) != 1 or not isinstance(markers[0].value, ast.Constant)
+                        or type(markers[0].value.value) is not type(expected) or markers[0].value.value != expected):
+                    return None
             payloads.append(data)
         for name, data in zip(names, payloads):
             path = root / (name + '.py')
             if not _safe_path(path) or path.read_bytes() != data or shadowed(name):
                 return None
-        if service._native_delegation_code_signature(profile) != code:
+        if not source_only and service._native_delegation_code_signature(profile) != code:
             return None
-        return hashlib.sha256(code.encode() + b'\0' + b'\0'.join(payloads)).hexdigest()
+        return hashlib.sha256((code or '').encode() + b'\0' + b'\0'.join(payloads)).hexdigest()
     except (OSError, ValueError, SyntaxError, UnicodeError, RecursionError):
         return None
 
@@ -317,7 +325,7 @@ def status(service, profile: str, *, display_store=...) -> dict[str, Any]:
             if _v3(block) and isinstance(block.get("custom_fallbacks"), dict):
                 result[field] = {slot: {"mode": "custom"} for slot in block["custom_fallbacks"] if ns.is_custom_slot(slot)}
         custom_code = _custom_policy_code_signature(service, profile, code)
-        store_sha, refs = None, {}
+        store_sha, refs, current = None, {}, None
         if custom_code is not None or result["custom_slot_policy"] or result["auto_custom_slot_policy"]:
             current, store_sha, refs = service._custom_slot_snapshot()
             # The root labels/revision shown to the user and this row's consent baseline must
@@ -325,20 +333,25 @@ def status(service, profile: str, *, display_store=...) -> dict[str, Any]:
             if display_store is not ... and current != display_store:
                 raise ValueError("displayed custom slot definitions changed")
         backend, policy, profiles, auto_policy = _plain(snapshot, profile, names, definition_refs=refs)
-        # Compare validated raw grants rather than the redacted projection: two expired
-        # approvals can display identically while carrying different consent.
+        # Compare exact stored rows rather than the display projection, which omits save receipts.
         if custom_code is not None:
             from .service import _digest
             result["custom_row_digests"] = {}
             for method, key in (("model-router", ns.KEY_POLICY), ("model-router-auto", ns.KEY_AUTO_POLICY)):
                 raw = (snapshot.raw(key) or {}).get("custom_fallbacks", {})
                 result["custom_row_digests"][method] = {
-                    slot: _digest([profile, method, slot, raw.get(slot)]) for slot in refs}
+                    slot: _digest([profile, method, slot, raw.get(slot)]) for slot in sorted(refs.keys() | raw.keys())}
         auto_code = _auto_code_signature(service, profile, code)
-        for field, view in (("custom_slot_policy", policy), ("auto_custom_slot_policy", auto_policy)):
+        from .slots import GENERATION_FIELD
+        generation_refs = ns.slot_generation_refs((current or {}).get(GENERATION_FIELD, {}))
+        result["inactive_custom_spares"] = {}
+        for field, view, key, method in (("custom_slot_policy", policy, ns.KEY_POLICY, "model-router"),
+                                         ("auto_custom_slot_policy", auto_policy, ns.KEY_AUTO_POLICY, "model-router-auto")):
             result[field] = {**{slot: {"mode": "off", "chain": []} for slot in refs}, **view.get("custom_slot_policy", {})}
-            if any("chain" not in row for row in result[field].values()):
-                result["warnings"].append(field + "_definition_expired")
+            raw = (snapshot.raw(key) or {}).get("custom_fallbacks", {})
+            result["inactive_custom_spares"][method] = [slot for slot in refs if slot in raw
+                and not ns.custom_spare_matches_generation(raw[slot]["definition_ref"], generation_refs.get(slot))]
+
         result.update(backend=backend, profile_routes=profiles, auto_supported=auto_code is not None,
                       slot_policy=policy["slot_policy"], auto_slot_policy=auto_policy["slot_policy"],
                       policy_schema=policy["schema"], auto_policy_schema=auto_policy["schema"],
@@ -444,7 +457,7 @@ def preview(service, body: dict[str, Any]) -> dict[str, Any]:
         optional = {"backend", "slot_policy", "allow_additional_cost", "profile_routes"} | (
             {"slot_policy_patch", "profile_routes_patch"} if partial else set())
         if custom_wire:
-            optional |= {"custom_slot_policy_patch", "allow_profile_access"}
+            optional |= {"custom_slot_policy_patch", "allow_profile_access", "clear_inactive_custom_spares"}
         for update in updates:
             # At most one built-in policy form: the whole per-slot policy or a patch of some slots.
             # A part an update leaves out (the spare policy with its cost confirmation, or the
@@ -454,6 +467,9 @@ def preview(service, body: dict[str, Any]) -> dict[str, Any]:
             keys = set(update) if isinstance(update, dict) else set()
             policy_keys = keys & {"slot_policy", "slot_policy_patch"}
             custom_patch = "custom_slot_policy_patch" in keys
+            clear_inactive = "clear_inactive_custom_spares" in keys
+            if clear_inactive and (not custom_patch or len(updates) != 1 or origin is not None):
+                raise ValueError("inactive spare cleanup requires its one explicit target profile")
             if builtin_batch and (custom_patch or keys & {"profile_routes", "profile_routes_patch"}):
                 raise ValueError("built-in v3 batch must preserve custom policies and profile routes")
             has_spares = bool(policy_keys) or custom_patch
@@ -536,9 +552,11 @@ def preview(service, body: dict[str, Any]) -> dict[str, Any]:
             role_code = _role_intro_code_signature(service, profile, code)
             # Do not pair the DTO with a later, independently changed snapshot.
             custom_code = _custom_policy_code_signature(service, profile, code)
-            store_sha, refs = None, {}
+            store_sha, refs, generations = None, {}, {}
             if custom_code is not None:
+                from .slots import GENERATION_FIELD
                 bound_store, store_sha, refs = service._custom_slot_snapshot()
+                generations = ns.slot_generation_refs((bound_store or {}).get(GENERATION_FIELD, {}))
                 if custom_wire and (bound_store["revision"] if bound_store else 0) != revision:
                     raise RevisionConflict("custom slot definitions changed during preview")
             if custom_wire and custom_code is None:
@@ -558,7 +576,10 @@ def preview(service, body: dict[str, Any]) -> dict[str, Any]:
                     builtins = ns.validate_policy(update["slot_policy"]) if "slot_policy" in update else update.get("slot_policy_patch")
                     if "slot_policy_patch" in update and builtins is None:
                         raise ValueError("invalid slot policy patch")
-                    kwargs = {"custom_patch": update["custom_slot_policy_patch"], "definition_refs": refs} if custom_patch else {}
+                    kwargs = {"custom_patch": update["custom_slot_policy_patch"], "definition_refs": refs,
+                              "generation_refs": generations} if custom_patch else {}
+                    if clear_inactive:
+                        kwargs["clear_inactive"] = update["clear_inactive_custom_spares"]
                     policy = ns.patch_slot_policy_block(profile, old, builtins, update["allow_additional_cost"], backend=policy_backend, **kwargs)
                     if old is None and "slot_policy" not in update and policy == ns.build_slot_policy_block(profile, ns.default_slot_policy(), False, backend=policy_backend):
                         policy = None  # submitting only OFF over absence is a NOOP
@@ -593,6 +614,8 @@ def preview(service, body: dict[str, Any]) -> dict[str, Any]:
                                                "builtin_batch": builtin_batch}
                 records[-1]["custom_submission"] = bool(custom_patch)
                 records[-1]["builtin_submission"] = bool(policy_keys)
+                if clear_inactive:
+                    records[-1]["inactive_cleanup"] = {policy_key: update["clear_inactive_custom_spares"]}
         for record in records:
             _check_custom_record(service, record, len(records), validate_rows=True)
         plan_id = uuid.uuid4().hex
@@ -625,7 +648,7 @@ def _check_custom_record(service, record, count=None, *, validate_rows=False):
             or not _safe_path(service.store_path) or service._store_file_digest() != guard.get("store_sha256")):
         raise RevisionConflict("custom slot implementation, target or definitions changed; preview again")
     # A negotiated built-in batch may change built-in rows in a v3 container, but must
-    # preserve both custom maps exactly (including stale refs and cost consent). Verify
+    # preserve both custom maps exactly (including the original save receipts). Verify
     # the result, not merely the request's field flags, at preview and every apply fence.
     builtin_batch = guard.get("builtin_batch") is True
     if builtin_batch:
@@ -641,18 +664,27 @@ def _check_custom_record(service, record, count=None, *, validate_rows=False):
     if not builtin_batch and edited_v3 and (builtin_changed or not record.get("custom_submission")) and (count != 1 or record["profile"] != service.active_profile()):
         raise RevisionConflict("built-in v3 spare policy may be saved only for the loaded profile")
     if validate_rows:
-        _, sha, refs = service._custom_slot_snapshot()
+        from .slots import GENERATION_FIELD
+        current, sha, refs = service._custom_slot_snapshot()
+        generations = ns.slot_generation_refs((current or {}).get(GENERATION_FIELD, {}))
+        refs.update(generations)
         if sha != guard["store_sha256"]:
             raise RevisionConflict("custom slot definitions changed; preview again")
+        cleanup = record.get("inactive_cleanup", {})
+        if cleanup and (count != 1 or set(cleanup) - {ns.KEY_POLICY, ns.KEY_AUTO_POLICY} or len(cleanup) != 1):
+            raise RevisionConflict("inactive spare cleanup requires its one explicit target profile")
         for key in (ns.KEY_POLICY, ns.KEY_AUTO_POLICY):
+            previous = (record["before"][key] or {}).get("custom_fallbacks", {})
             after = record["after"][key]
-            if _v3(after):
-                previous = (record["before"][key] or {}).get("custom_fallbacks", {})
-                # Omitted entries may be expired. Never reauthorize them; only changed/new ON
-                # rows must be bound to today's exact definition.
-                for slot, entry in after["custom_fallbacks"].items():
-                    if previous.get(slot) != entry and refs.get(slot) != entry["definition_ref"]:
-                        raise RevisionConflict("custom slot consent does not match the current definition")
+            following = after["custom_fallbacks"] if _v3(after) else {}
+            removed = {slot for slot in previous.keys() - following.keys() if slot not in refs
+                       or not ns.custom_spare_matches_generation(previous[slot]["definition_ref"], generations.get(slot))}
+            if removed != set(cleanup.get(key, [])):
+                raise RevisionConflict("inactive spare cleanup does not match the planned removal")
+            # Only newly written ON rows must record today's exact save baseline.
+            for slot, entry in following.items():
+                if previous.get(slot) != entry and refs.get(slot) != entry["definition_ref"]:
+                    raise RevisionConflict("custom slot consent does not match the current definition")
 
 
 def apply_consumed(service, plan, plan_id):

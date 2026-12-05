@@ -8,6 +8,9 @@ is what the agent sends; each purpose names exactly one slot.
 """
 from __future__ import annotations
 
+# Part of the slot-reader capability check: older stores may omit generations.
+GENERATION_FIELD = 'custom_slot_generations'
+
 import copy
 import re
 import unicodedata

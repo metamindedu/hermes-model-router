@@ -187,6 +187,7 @@ def test_custom_slots_preview_is_bounded_and_gated(tmp_path, monkeypatch):
     with pytest.raises(RevisionConflict):
         service.custom_slots_preview({'expected_revision': revision + 5, 'custom_slots': [THREE_D]})
     # An installed package that cannot read the new slots blocks a new definition, not a removal.
+
     package = service._profile_home('p2') / 'plugins' / 'model-router'
     (package / 'model_router').mkdir(parents=True)
     (package / 'plugin.yaml').write_text('name: model-router\n', encoding='utf-8')
@@ -194,6 +195,12 @@ def test_custom_slots_preview_is_bounded_and_gated(tmp_path, monkeypatch):
         service.custom_slots_preview({'expected_revision': revision, 'custom_slots': [THREE_D]})
     assert service.store_path.read_bytes() == before
     (package / 'model_router' / 'slots.py').write_bytes(Path(slots.__file__).read_bytes())
+    # A partial update that only carries the old gate's slots.py is not a generation reader.
+    with pytest.raises(RevisionConflict, match='every installed profile'):
+        service.custom_slots_preview({'expected_revision': revision, 'custom_slots': [THREE_D]})
+    for module in ('native_delegation', 'native_settings', 'native_service', 'service'):
+        source = Path(slots.__file__).with_name(module + '.py')
+        (package / 'model_router' / source.name).write_bytes(source.read_bytes())
     plan = service.custom_slots_preview({'expected_revision': revision, 'custom_slots': [THREE_D]})['plan_id']
     # An older package appearing between preview and apply stops the apply.
     (package / 'model_router' / 'slots.py').write_text('# old', encoding='utf-8')
@@ -403,6 +410,7 @@ def test_a_no_change_plan_is_refused_after_the_store_changed_at_the_same_revisio
     assert plan['changes'] == []
     data = json.loads(service.store_path.read_text(encoding='utf-8'))
     data['custom_slots'] = [WRITING]  # other definitions, same revision
+    data[slots.GENERATION_FIELD] = {WRITING['id']: '0' * 32}
     service.store_path.write_text(json.dumps(data), encoding='utf-8')
     with pytest.raises(RevisionConflict):
         service.apply(plan['plan_id'])

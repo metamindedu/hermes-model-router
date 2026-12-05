@@ -198,13 +198,39 @@ def _settings(config: Mapping[str, Any], name: str, default: Any) -> Any:
     return backends.get(name, default)
 
 
-def resolve_slot_route(home: Path, service: Any, slot: str, *, custom_spares: bool = False) -> tuple[dict[str, Any], dict[str, Any], str]:
+def _current_custom_selection(service: Any, profile: str, backend: str, slot: str, expected: dict) -> tuple | None:
+    """Return the file generation proving this exact live selection, not a substitute chain."""
+    from .effective_config import read_key_scoped
+    key = ns.KEY_AUTO_POLICY if backend == 'model-router-auto' else ns.KEY_POLICY
+    try:
+        home = service._profile_home(profile)
+        def signature():
+            path = home / 'config.yaml'
+            if not _unlinked_tree(path):
+                raise ValueError('unsafe origin config')
+            st = path.stat()
+            return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+        before = signature()
+        snapshot = read_key_scoped(home, (ns.KEY_BACKEND, key))
+        if (snapshot.warnings or snapshot.managed_keys or not snapshot.effective_available
+                or snapshot.raw(ns.KEY_BACKEND) != backend or snapshot.effective(ns.KEY_BACKEND) != backend):
+            return None
+        for block in (snapshot.raw(key), snapshot.effective(key)):
+            parsed = validate_native_policy(block, profile, backend=backend)
+            if parsed.get('custom_fallbacks', {}).get(slot) != expected:
+                return None
+        return (*before, snapshot.cas_digest) if signature() == before else None
+    except (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def resolve_slot_route(home: Path, service: Any, slot: str) -> tuple[dict[str, Any], dict[str, Any], str]:
     """One slot's current route for this origin: (route, route config, origin profile). No writes."""
     from agent.safe_worker_policy import worker_config_snapshot
     if worker_config_snapshot() is not None:
         raise ValueError('managed workers are unsupported')
     profile = _origin(home, service)
-    route_config = service.native_route_config(profile, custom_spares=True) if custom_spares else service.native_route_config(profile)
+    route_config = service.native_route_config(profile)
     if route_config.get('enabled') is not True:
         raise ValueError('routing is disabled')
     # A custom slot is known only while it is defined in the store this config was read from.
@@ -283,9 +309,7 @@ if DelegationProvider is not None:
                         raise _AdvisorOnly()
                 service = self.service_factory()
                 policy = _settings(config, self.name, None)
-                custom_entries = policy.get('custom_fallbacks') if isinstance(policy, dict) else None
-                needs_definition = is_custom_slot(slot) and isinstance(custom_entries, dict) and slot in custom_entries
-                route, route_config, profile = resolve_slot_route(self.home, service, slot, custom_spares=needs_definition)
+                route, route_config, profile = resolve_slot_route(self.home, service, slot)
                 budget = task.get('total_timeout_seconds', route_config['slot_timeout_seconds'][slot])
                 from .native_watchdog import verify_provider_binding, frozen_budget, observe_route
                 budget = frozen_budget(task, budget)
@@ -294,27 +318,37 @@ if DelegationProvider is not None:
                 if not verify_provider_binding(self.home, task, slot, budget):
                     raise ValueError('native watchdog dispatch binding unavailable')
                 chain = []
+                selected = None
                 if policy is not None:
                     parsed = validate_native_policy(policy, profile, backend=self.name)
                     chain = slot_continuation_chain(parsed, slot)
                     if is_custom_slot(slot) and chain:
-                        if (parsed['custom_fallbacks'][slot]['definition_ref'] != route_config['custom_definition_refs'].get(slot)
-                                or service._store_file_digest() != route_config['custom_store_sha256']):
-                            raise ValueError('custom slot spare consent has expired; renew or revoke it')
-                result = {'provider': route['provider'], 'model': route['model'], 'reasoning_effort': route['reasoning'],
-                        'label': slot, 'fallback_providers': chain}
-                definition = (route_config.get('custom_definition_refs') or {}).get(slot)
-                if is_custom_slot(slot) and definition is None:
-                    # An OFF spare policy still needs a definition-bound receipt. A missing
-                    # snapshot disables continuation, not a previously legitimate spawn.
+                        selected = parsed['custom_fallbacks'][slot]
+                        chain = []  # Use a custom spare only after the bracketed live decision below.
+                definition = None
+                if is_custom_slot(slot):
+                    # Bracket the live primary decision with reads of the exact custom policy.
+                    # This prevents combining a primary and a spare that were never active together.
+                    live = _current_custom_selection(service, profile, self.name, slot, selected) if selected else None
                     try:
                         snapshot = service.native_route_config(profile, custom_spares=True)
-                        if (snapshot['revision'] == route_config['revision'] and snapshot['slots'][slot] == route
-                                and snapshot['custom_slots'] == route_config['custom_slots']
+                        same_definition = lambda config: next(item for item in config['custom_slots'] if item['id'] == slot)
+                        stable = (snapshot['enabled'] is True and snapshot['slots'][slot] == route
+                                  and snapshot['slot_timeout_seconds'][slot] == route_config['slot_timeout_seconds'][slot]
+                                  and same_definition(snapshot) == same_definition(route_config))
+                        if (stable and snapshot['revision'] == route_config['revision']
                                 and service._store_file_digest() == snapshot['custom_store_sha256']):
                             definition = snapshot['custom_definition_refs'][slot]
+                        if live is not None and selected is not None and stable:
+                            generation = snapshot['custom_generation_refs'].get(slot)
+                            if (ns.custom_spare_matches_generation(selected['definition_ref'], generation)
+                                    and _current_custom_selection(service, profile, self.name, slot, selected) == live
+                                    and service._store_file_digest() == snapshot['custom_store_sha256']):
+                                chain = selected['chain']
                     except Exception:
                         definition = None
+                result = {'provider': route['provider'], 'model': route['model'], 'reasoning_effort': route['reasoning'],
+                          'label': slot, 'fallback_providers': chain}
                 observe_route(task, result, profile, slot, budget, definition)
                 return result
             except _AdvisorOnly as exc:

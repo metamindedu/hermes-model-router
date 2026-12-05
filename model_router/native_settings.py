@@ -22,7 +22,7 @@ CUSTOM_BLOCK_SCHEMA = 3
 _OMITTED = object()
 CUSTOM_SLOT_POLICY_SCHEMA = 1  # sparse-patch wire feature, not the stored schema
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
-_DEFINITION_REF = re.compile(r"snapshot:[0-9a-f]{64}\Z")
+_DEFINITION_REF = re.compile(r"(?:snapshot|slot):[0-9a-f]{64}\Z")
 BACKENDS = frozenset({"default", "model-router", "model-router-profiles", "model-router-auto"})
 KEY_BACKEND = "delegation.backend"
 KEY_POLICY = "delegation.backends.model-router"
@@ -132,6 +132,17 @@ def custom_definition_refs(revision: int, store_sha256: str, definitions: Any) -
             for item in validate_custom_slots(definitions)}
 
 
+def slot_generation_refs(generations: dict[str, str]) -> dict[str, str]:
+    """Stable save receipts for slots created with an incarnation ID."""
+    return {slot: "slot:" + _canonical_digest(["custom-slot-generation", slot, generation])
+            for slot, generation in generations.items()}
+
+
+def custom_spare_matches_generation(ref: str, generation_ref: str | None) -> bool:
+    """Only legacy rows belong to definitions that predate the generation field."""
+    return ref.startswith("snapshot:") if generation_ref is None else ref == generation_ref
+
+
 def make_custom_slot_consent(profile: str, backend: str, slot: str, definition_ref: str, chain: Any) -> dict[str, Any]:
     _literal(profile, _PROFILE, "profile")
     if (backend not in ("model-router", "model-router-auto") or not is_custom_slot(slot)
@@ -146,7 +157,7 @@ def make_custom_slot_consent(profile: str, backend: str, slot: str, definition_r
 
 
 def validate_custom_fallbacks(profile: str, backend: str, entries: Any) -> None:
-    """Structural/consent validation; dispatch must separately match the current definition."""
+    """Validate the exact saved selection against its original save receipt."""
     if not isinstance(entries, dict) or not 1 <= len(entries) <= CUSTOM_SLOT_LIMIT:
         raise ValueError("invalid sparse custom fallback map")
     for slot, row in entries.items():
@@ -208,11 +219,13 @@ def validate_slot_policy_block(profile: str, block: Any, *, backend: str = "mode
 
 def patch_slot_policy_block(profile: str, stored: Any, patch: Any, allow_additional_cost: bool, *,
                             backend: str = "model-router", custom_patch: Any = _OMITTED,
-                            definition_refs: dict[str, str] | None = None) -> dict[str, Any]:
+                            definition_refs: dict[str, str] | None = None,
+                            generation_refs: dict[str, str] | None = None,
+                            clear_inactive: Any = _OMITTED) -> dict[str, Any]:
     """Apply only the named built-in/custom rows. A single cost grant covers only submitted ON rows.
 
     A missing custom entry means OFF; never materialize an OFF entry or renew omitted consent.
-    An expired but internally well-formed entry may be explicitly renewed or removed.
+    The original definition reference records the save baseline, not an expiry date.
     """
     if type(allow_additional_cost) is not bool:
         raise ValueError("cost confirmation must be boolean")
@@ -226,9 +239,12 @@ def patch_slot_policy_block(profile: str, stored: Any, patch: Any, allow_additio
     refs = definition_refs or {}
     if custom_patch is not _OMITTED:
         if (not isinstance(custom_patch, dict) or not custom_patch or not isinstance(definition_refs, dict)
-                or any(not is_custom_slot(slot) or slot not in definition_refs for slot in custom_patch)):
-            raise ValueError("custom slot policy patch must name currently defined custom slots")
+                or any(not is_custom_slot(slot) for slot in custom_patch)):
+            raise ValueError("custom slot policy patch must name custom slot IDs")
         customs = {slot: _policy_entry(item, custom_slot=True) for slot, item in custom_patch.items()}
+        previous = (stored or {}).get("custom_fallbacks", {}) if isinstance(stored, dict) else {}
+        if any(slot not in refs and (item["mode"] != "off" or slot not in previous) for slot, item in customs.items()):
+            raise ValueError("undefined custom slots permit OFF only for their exact stored rows")
     adds_spares = any(item["mode"] == "custom" for item in (*builtins.values(), *customs.values()))
     if adds_spares and not allow_additional_cost:
         raise ValueError("custom continuation requires explicit additional-cost confirmation")
@@ -243,13 +259,29 @@ def patch_slot_policy_block(profile: str, stored: Any, patch: Any, allow_additio
         block["fallbacks"][slot] = {**item, "consent": make_slot_consent(profile, backend, slot, item["chain"])
                                     if item["mode"] == "custom" else None}
     entries = block.get("custom_fallbacks", {})
+    generations = generation_refs or {}
+    if clear_inactive is _OMITTED:
+        cleared = set()
+    elif (not isinstance(clear_inactive, list) or not 1 <= len(clear_inactive) <= CUSTOM_SLOT_LIMIT
+          or any(not is_custom_slot(slot) for slot in clear_inactive) or len(set(clear_inactive)) != len(clear_inactive)):
+        raise ValueError("invalid explicit inactive spare cleanup")
+    else:
+        cleared = set(clear_inactive)
+    required_cleanup = {slot for slot, item in customs.items() if item['mode'] == 'off' and slot in entries
+                        and (slot not in refs or not custom_spare_matches_generation(entries[slot]['definition_ref'], generations.get(slot)))}
+    if cleared != required_cleanup:
+        raise ValueError("inactive spare cleanup must explicitly name exactly the removed inactive lists")
     for slot, item in customs.items():
         if item["mode"] == "off":
             entries.pop(slot, None)
-        else:
-            ref = refs[slot]
+        elif slot in entries and not custom_spare_matches_generation(entries[slot]["definition_ref"], generations.get(slot)):
+            raise ValueError(f"{slot}: clear the inactive spare list before selecting models for the current slot")
+        elif slot not in entries or entries[slot]["chain"] != item["chain"]:
+            ref = generations.get(slot, refs[slot])
             entries[slot] = {**item, "definition_ref": ref, "consent": make_custom_slot_consent(profile, backend, slot, ref, item["chain"])}
     if entries:
+        if len(entries) > CUSTOM_SLOT_LIMIT and entries.keys() - refs.keys():
+            raise ValueError("remove unused custom slot spare rows before adding more: " + ", ".join(sorted(entries.keys() - refs.keys())))
         block.update(schema=CUSTOM_BLOCK_SCHEMA, custom_fallbacks=entries)
     else:
         block["schema"] = SLOT_SCHEMA
@@ -314,16 +346,16 @@ def block_schema(block: Any) -> int:
 
 def read_policy(profile: str, block: Any, *, backend: str = "model-router",
                 definition_refs: dict[str, str] | None = None) -> dict[str, Any]:
-    """Project an owned block. A v3 row without a matching live reference is ON but has no displayable chain."""
+    """Project saved selections, including orphan rows that must remain visible for cleanup."""
     schema = block_schema(block)
     if schema == 0:
         return {"schema": 0, "slot_policy": default_slot_policy()}
     result = {"schema": schema, "slot_policy": validate_slot_policy_block(profile, block, backend=backend)}
     if schema == CUSTOM_BLOCK_SCHEMA:
-        refs = definition_refs or {}
-        result["custom_slot_policy"] = {slot: ({"mode": "custom", "chain": copy.deepcopy(row["chain"])}
-                                              if refs.get(slot) == row["definition_ref"] else {"mode": "custom"})
-                                        for slot, row in block["custom_fallbacks"].items()}
+        result["custom_slot_policy"] = {
+            slot: {"mode": "custom", "chain": copy.deepcopy(row["chain"])}
+            for slot, row in block["custom_fallbacks"].items()
+        }
     return result
 
 

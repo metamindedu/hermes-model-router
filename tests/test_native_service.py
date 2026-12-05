@@ -280,6 +280,15 @@ def test_real_supported_config_writer_in_an_isolated_installed_home(tmp_path, mo
     assert not service.store_path.exists()
 
     # Exercise v3 through the genuine installed-package detector and Hermes config-set writer.
+    disabled = home / 'profiles/p2'
+    shutil.copytree(home / 'plugins/model-router', disabled / 'plugins/model-router',
+                    ignore=shutil.ignore_patterns('__pycache__'))
+    disabled_config = disabled / 'config.yaml'
+    disabled_config.write_text(json.dumps({'plugins': {'enabled': [], 'disabled': ['model-router']}}), encoding='utf-8')
+    untouched = disabled_config.read_bytes()
+    assert 'p2' in service._discover_profiles_now()
+    assert service._native_delegation_code_signature('p2') is None
+    assert native_service.slot_generation_reader_signature(service, 'p2') == native_service.slot_generation_reader_signature(service, 'default')
     plan = service.custom_slots_preview({'expected_revision': 0, 'custom_slots': [
         {'id': 'custom:qa', 'label': 'QA', 'description': 'Check fixture output.'}]})
     revision = service.apply(plan['plan_id'])['revision']
@@ -300,6 +309,7 @@ def test_real_supported_config_writer_in_an_isolated_installed_home(tmp_path, mo
         assert native_service.status(service, 'default')['custom_slot_policy']['custom:qa'] == item
         assert observed['unrelated'] == after['unrelated'] and service.store_path.read_bytes() == store_bytes
     assert block == v2
+    assert disabled_config.read_bytes() == untouched and service._native_delegation_code_signature('p2') is None
 
 
 def test_managed_overlay_is_sanitized_readonly(fixture, monkeypatch):

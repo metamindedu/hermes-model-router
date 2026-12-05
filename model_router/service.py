@@ -802,8 +802,11 @@ def _merge_partial_slots(stored: Any, submitted: dict[str, Any]) -> dict[str, An
     return _ordered_slots(merged)
 
 
-def _store_payload(revision: int, profiles: dict[str, Any], custom: Any) -> dict[str, Any]:
-    return {"schema": STORE_SCHEMA, "revision": revision, "profiles": profiles, "custom_slots": copy.deepcopy(list(custom))}
+def _store_payload(revision: int, profiles: dict[str, Any], custom: Any, generations: dict | None = None) -> dict[str, Any]:
+    store = {"schema": STORE_SCHEMA, "revision": revision, "profiles": profiles, "custom_slots": copy.deepcopy(list(custom))}
+    if generations:
+        store[slot_model.GENERATION_FIELD] = dict(generations)
+    return store
 
 
 def _stored_slots(entries: dict[str, Any]) -> dict[str, Any]:
@@ -1015,7 +1018,7 @@ class Service:
             return None
         if (
             not isinstance(data, dict)
-            or set(data) != {"schema", "revision", "profiles", "custom_slots"}
+            or set(data) - {slot_model.GENERATION_FIELD} != {"schema", "revision", "profiles", "custom_slots"}
             or type(data["schema"]) is not int or data["schema"] != STORE_SCHEMA
         ):
             raise ServiceError("settings schema is invalid")
@@ -1024,6 +1027,10 @@ class Service:
         except ValueError as exc:
             raise ServiceError("settings custom slots are invalid") from exc
         custom_ids = [item["id"] for item in custom]
+        generations = data.get(slot_model.GENERATION_FIELD, {})
+        if (not isinstance(generations, dict) or set(generations) - set(custom_ids)
+                or any(not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token) for token in generations.values())):
+            raise ServiceError("settings custom slot generations are invalid")
         if not isinstance(data.get("revision"), int) or isinstance(data.get("revision"), bool) or data["revision"] < 0:
             raise ServiceError("settings revision is invalid")
         if not isinstance(data.get("profiles"), dict):
@@ -1057,7 +1064,7 @@ class Service:
                 }
             except (TypeError, ValueError, KeyError) as exc:
                 raise ServiceError("settings profile entry is invalid") from exc
-        return {"schema": STORE_SCHEMA, "revision": data["revision"], "profiles": normalized, "custom_slots": custom}
+        return _store_payload(data["revision"], normalized, custom, generations)
 
     def _validate_native_fallback(self, value: Any) -> dict[str, Any] | None:
         if value is None:
@@ -1978,7 +1985,7 @@ class Service:
             changed = stored is None or entries != stored["profiles"]
             revision = (stored["revision"] if stored else 0) + (1 if changed else 0)
             custom = (stored or {}).get("custom_slots") or []
-            data = _store_payload(revision, entries, custom)
+            data = _store_payload(revision, entries, custom, (stored or {}).get(slot_model.GENERATION_FIELD))
             if changed:
                 _atomic_write(self.store_path, _json_bytes(data))
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -2163,6 +2170,15 @@ class Service:
     def _slot_blocking_profiles(self, discovered: list[str]) -> list[str]:
         return [name for name in discovered if not self._slot_capable(name)]
 
+    def _check_slot_generation_readers(self, profiles: list[str]) -> None:
+        """A partial install must not make the new shared field unreadable to another profile."""
+        for profile in profiles:
+            package = self._profile_home(profile) / 'plugins/model-router'
+            if not (package / 'plugin.yaml').is_file():
+                continue
+            if native_service.slot_generation_reader_signature(self, profile) is None:
+                raise RevisionConflict(f"custom slots need every installed profile on this plugin version first: {profile}")
+
     def _slots_dto(self, profile: str, routing: dict[str, Any], custom: Any = ()) -> dict[str, Any]:
         return {
             "schema": 1,
@@ -2179,14 +2195,15 @@ class Service:
         provider refuses those tasks). Custom routes are unaffected. Nothing is written.
         """
         if custom_spares:
-            # Derive the primary route and spare authority from one store incarnation, not two
-            # reads at a possibly reused revision. This private view is never a status/tool DTO.
+            # Private snapshot for a manual-continuation receipt, not new-task spare authority.
             profile = self._require_profile(profile)
             stored, sha, refs = self._custom_slot_snapshot()
             config = self._routing_config_from_store(profile, stored)
             if self._store_file_digest() != sha:
                 raise RevisionConflict("routing settings changed during native dispatch")
-            return {**config, "custom_definition_refs": refs, "custom_store_sha256": sha}
+            from .native_settings import slot_generation_refs
+            return {**config, "custom_definition_refs": refs, "custom_store_sha256": sha,
+                    "custom_generation_refs": slot_generation_refs((stored or {}).get(slot_model.GENERATION_FIELD, {}))}
         config = self.routing_config(profile)
         stored = self._load_store()
         if (stored["revision"] if stored else 0) != config["revision"]:
@@ -2898,6 +2915,8 @@ class Service:
             changes.append({"profile": name, "field": "routing.slots", "before": {slot: slots[slot] for slot in gone}, "after": None})
         timeout_profiles = self._discover_profiles_now()
         self._check_removed_slot_spares(removed, timeout_profiles)
+        if {item['id'] for item in definitions} - {item['id'] for item in current}:
+            self._check_slot_generation_readers(timeout_profiles)
         cleanup = self._custom_limit_cleanup({item["id"] for item in current}, removed, timeout_profiles)
         for name, item in cleanup.items():
             if not item["pre"] and not item["post"]:
@@ -3039,7 +3058,10 @@ class Service:
             raise RevisionConflict("profile inventory changed since preview; preview again")
         self._check_custom_limit_snapshots(cleanup)
         removed = {item["id"] for item in (current or {}).get("custom_slots", [])} - {item["id"] for item in definitions}
+        added = {item["id"] for item in definitions} - {item["id"] for item in (current or {}).get("custom_slots", [])}
         self._check_removed_slot_spares(removed, plan["timeout_profiles"])
+        if added:
+            self._check_slot_generation_readers(plan["timeout_profiles"])
         if not plan["changes"]:
             receipt = {"status": "no_change", "plan_id": plan_id, "revision": revision, "applied": [], "remaining": [], "finished_at": _now()}
             self._store_apply(receipt)
@@ -3062,18 +3084,22 @@ class Service:
         definitions_changed = definitions != ((current or {}).get("custom_slots") or [])
         new_revision = revision + 1 if definitions_changed else revision
         profiles = self._preserve_untouched_entries(after, (current or {}).get("profiles") or {}, plan["store_digest"], definitions)
-        next_store = _store_payload(new_revision, profiles, definitions)
+        generations = {slot: token for slot, token in (current or {}).get(slot_model.GENERATION_FIELD, {}).items() if slot not in removed}
+        generations.update((slot, uuid.uuid4().hex) for slot in sorted(added))
+        next_store = _store_payload(new_revision, profiles, definitions, generations)
 
         def store_unchanged() -> None:
             if self._store_file_digest() != plan["store_digest"]:
                 raise RevisionConflict("settings changed during apply; preview again")
             self._check_custom_limit_snapshots(cleanup)
             self._check_removed_slot_spares(removed, plan["timeout_profiles"])
+            if added:
+                self._check_slot_generation_readers(plan["timeout_profiles"])
 
         if definitions_changed:
             _atomic_write(self.store_path, _json_bytes(next_store), before_replace=store_unchanged)
             written = self._load_store()
-            if not written or written["revision"] != new_revision or written["custom_slots"] != definitions:
+            if not written or written["revision"] != new_revision or written["custom_slots"] != definitions or written.get(slot_model.GENERATION_FIELD, {}) != generations:
                 raise ServiceError("custom slot readback mismatch")
             applied.append({"profile": "*", "key": "custom_slots"})
         remaining = []
@@ -3649,7 +3675,7 @@ class Service:
             new_revision = revision + 1 if plan["state_changed"] else revision
             custom = (current or {}).get("custom_slots") or []
             next_profiles = self._preserve_untouched_entries(plan["after"], (current or {}).get("profiles") or {}, plan["store_digest"], custom)
-            next_store = _store_payload(new_revision, next_profiles, custom)
+            next_store = _store_payload(new_revision, next_profiles, custom, (current or {}).get(slot_model.GENERATION_FIELD))
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
             profiles_to_backup = sorted({item["profile"] for item in plan["writes"]})
             timeout_writes = [item for item in plan.get("timeout_writes", []) if item.get("write_required", True)]

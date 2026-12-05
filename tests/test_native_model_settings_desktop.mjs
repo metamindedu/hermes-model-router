@@ -707,15 +707,32 @@ test('incompatible copy-all targets and a hidden MODEL edit block the entire sav
   assert.equal(mode.byId('model-section-save').props.disabled, true, 'a hidden custom change cannot silently drop out of the save')
 })
 
-test('an expired custom consent can start a new chain with 추가', () => {
+test('an unavailable saved chain is not confused with OFF or shown as expired', () => {
   const data = customSpareStatus()
   const claire = data.profiles.find(row => row.name === 'claire')
   claire.native_delegation.auto_custom_slot_policy = { 'custom:qa': { mode: 'custom' } }
   const h = harness(data)
   assert.equal(h.selectValue('slot-custom:qa-fallback-mode'), 'custom')
-  assert.match(text(h.byId('slot-custom:qa-custom-expired')), /만료/)
+  assert.match(text(h.byId('slot-custom:qa-custom-spare-unavailable')), /사용 안 함 상태와는 다릅니다/)
   h.click('slot-custom:qa-fallback-add')
   assert.ok(h.byId('slot-custom:qa-spare-provider-0'), 'the new row is editable')
+})
+
+test('an inactive chain is read-only and can only be cleared before a new selection', () => {
+  const data = customSpareStatus()
+  const row = data.profiles.find(item => item.name === 'claire').native_delegation
+  row.auto_custom_slot_policy = { 'custom:qa': { mode: 'custom', chain: [{ provider: 'vendor', model: 'old-spare' }] } }
+  row.inactive_custom_spares = { 'model-router-auto': ['custom:qa'] }
+  const h = harness(data)
+  assert.match(text(h.byId('slot-custom:qa-inactive-saved-spare')), /현재 슬롯에 사용되지 않습니다/)
+  assert.match(text(h.byId('slot-custom:qa-fallback')), /old-spare/)
+  assert.throws(() => h.byId('slot-custom:qa-spare-remove-0'))
+  assert.throws(() => h.byId('slot-custom:qa-fallback-add'))
+  h.click('slot-custom:qa-clear-inactive-spare')
+  assert.equal(h.byId('model-section-save').props.disabled, false)
+  assert.throws(() => h.byId('slot-custom:qa-fallback-add'))
+  h.click('slot-custom:qa-clear-inactive-spare')
+  assert.equal(h.byId('model-section-save').props.disabled, true)
 })
 
 test('conversation spares are saved before custom consent on the same click', async () => {

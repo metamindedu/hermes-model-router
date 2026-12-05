@@ -104,6 +104,8 @@ async function input(id, value) {
 try {
   await React.act(async () => root.render(jsx(RouterPage, { ctx })))
   const definition = scenario === 'definition'
+  const orphanCleanup = scenario === 'orphan-cleanup-custom'
+  const inactiveCleanup = scenario === 'inactive-cleanup-custom'
   const slot = definition || scenario.endsWith('-custom') ? 'custom:qa' : 'code-complex'
   if (definition) {
     await click('custom-slot-add')
@@ -111,7 +113,16 @@ try {
     await input('custom-slot-2-label', 'NOTES')
     await input('custom-slot-2-description', 'Draft description')
   }
-  if (/^(plain|cancel|typed-cancel)-/.test(scenario)) {
+  if (orphanCleanup) {
+    assert.match(byId('slot-custom:retired-remove-orphan')?.parentElement.textContent || '', /old-only/)
+    await click('slot-custom:retired-remove-orphan')
+  } else if (inactiveCleanup) {
+    assert.match(byId(`slot-${slot}-fallback`)?.textContent || '', /fixture\/a.*fixture\/b.*fixture\/c/)
+    assert.equal(byId(`slot-${slot}-spare-remove-0`) === null, true)
+    assert.equal(byId(`slot-${slot}-fallback-add`) === null, true)
+    await click(`slot-${slot}-clear-inactive-spare`)
+    assert.equal(byId(`slot-${slot}-fallback-add`) === null, true)
+  } else if (/^(plain|cancel|typed-cancel)-/.test(scenario)) {
     // Edit an original row in place. The cancelled fourth row is a row the profile never stored.
     await input(`slot-${slot}-spare-model-0`, 'z')
     if (!scenario.startsWith('plain-')) {
@@ -128,7 +139,7 @@ try {
       await click(`slot-${slot}-spare-remove-2`)
     }
   }
-  if (!definition) {
+  if (!definition && !orphanCleanup && !inactiveCleanup) {
     await click('model-target-p1')
     await click('model-target-default')
   }

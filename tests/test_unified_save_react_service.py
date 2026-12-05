@@ -14,14 +14,17 @@ from threading import Event, Timer
 import pytest
 
 pytest.importorskip('agent.delegation_provider', reason='Hermes delegation SDK is required')
-from model_router import native_settings as ns
+from model_router import native_delegation as nd, native_settings as ns
+from model_router.service import Service
+from model_router.slots import GENERATION_FIELD
 from model_router.yaml_compat import yaml
 from tests.test_native_service import fixture, get_path  # noqa: F401 (dependency of spares)
-from tests.test_custom_slot_spares import ON, QA, custom_block, spares  # noqa: F401 (pytest fixture)
+from tests.test_custom_slot_spares import DOC, OFF, ON, QA, custom_block, spares  # noqa: F401 (pytest fixture)
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'tests/fixtures/unified-save-react-driver.mjs'
 BUILTIN = 'code-complex'
+ORPHAN = 'custom:retired'
 # What the page may say about a step whose receipt confirms no write. The receipt lists the
 # writes the service confirmed, so an empty list is neither "some were saved" nor "none was written".
 NONE_CONFIRMED = '이 단계에서 저장이 확인된 항목은 없습니다'
@@ -59,11 +62,17 @@ class SaveSession:
         self.scenario = scenario
         self.changed_origin = False
         self.plans = {}
+        self.submissions = []
         self.attempts = []  # Count dispatches even if a service call raises or returns partial.
         self.receipts = []
         self.faults = []  # Config writes the injected writer refused, in order.
         self.result = None
         self.service.initialize(['default', 'p1', 'p2'])
+        if scenario in ('inactive-cleanup-custom', 'receiver-inactive-custom'):
+            path = self.service.store_path
+            recreated = json.loads(path.read_bytes())
+            recreated[GENERATION_FIELD] = {QA['id']: 'f' * 32}
+            path.write_text(json.dumps(recreated), encoding='utf-8')
         self.refs = self.service._custom_slot_snapshot()[2]
         self.before = {}
         for profile, first in [('default', 'a'), ('p1', 'x'), ('p2', 'y')]:
@@ -73,10 +82,23 @@ class SaveSession:
             initial = chain(first, 'b', 'c')
             builtin = ns.build_slot_policy_block(profile, {**ns.default_slot_policy(), BUILTIN: initial},
                                                  True, backend='model-router')
-            block = custom_block(builtin, origin=profile, patch={QA['id']: initial}, refs=self.refs)
+            rows, refs = {QA['id']: initial}, self.refs
+            if scenario == 'receiver-inactive-custom':
+                if profile == 'p1':
+                    rows = {QA['id']: chain('b')}
+                else:
+                    refs = {**refs, **ns.slot_generation_refs({QA['id']: 'f' * 32})}
+            if scenario == 'orphan-cleanup-custom' and profile == 'default':
+                rows[ORPHAN] = chain('old-only')
+                refs = {**refs, ORPHAN: 'snapshot:' + 'a' * 64}
+            block = custom_block(builtin, origin=profile, patch=rows, refs=refs)
             self.writer(profile, ns.KEY_POLICY, block)
             self.before[profile] = self.config_bytes(profile)
         calls.clear()
+        if self.scenario == 'plain-durable-custom':
+            # The page must show the existing saved chain even with a different file hash.
+            path = self.service.store_path
+            path.write_bytes(path.read_bytes() + b' ')
 
     def config_bytes(self, profile):
         return (self.service._profile_home(profile) / 'config.yaml').read_bytes()
@@ -128,6 +150,7 @@ class SaveSession:
         previews = {'preview': self.service.preview, 'delegation-preview': self.service.delegation_preview,
                     'fallback-preview': self.service.fallback_preview}
         if op in previews:
+            self.submissions.append((op, body))
             plan = previews[op](body)
             self.plans[plan['plan_id']] = op
             return plan
@@ -225,6 +248,69 @@ def test_cancelled_new_row_saves_the_same_as_the_edit_alone(run_save, gesture, s
     assert save.persisted_chain('p1', 'custom' if slot == 'builtin' else 'builtin') == chain('x', 'b', 'c')['chain']
     for untouched in ('default', 'p2'):
         assert save.config_bytes(untouched) == save.before[untouched]
+
+
+def test_one_save_then_unrelated_revision_keeps_real_native_route_and_off_slots(run_save, monkeypatch):
+    save = run_save('plain-durable-custom')
+    service = save.service
+    assert save.result['disabled'] is False
+    assert save.attempts == ['delegation-preview']
+    assert [r['status'] for r in save.receipts] == ['applied']
+    expected = chain('z', 'b', 'c')
+    assert save.persisted_chain('p1') == expected['chain']
+    before = {name: save.config_bytes(name) for name in ('default', 'p1', 'p2')}
+    assert before['default'] == save.before['default'] and before['p2'] == save.before['p2']
+    status = service.status()
+    plan = service.custom_slots_preview({'expected_revision': status['revision'],
+                                          'custom_slots': [QA, {**DOC, 'label': 'Unrelated name'}]})
+    updated = service.apply(plan['plan_id'])
+    assert updated['status'] == 'applied' and updated['revision'] > status['revision']
+    roster = next(row for row in service.status()['profiles'] if row['name'] == 'p1')
+    assert roster['native_delegation']['custom_slot_policy'] == {QA['id']: expected, DOC['id']: OFF}
+    assert roster['native_delegation']['auto_custom_slot_policy'] == {QA['id']: OFF, DOC['id']: OFF}
+    # Use the real plugin route provider on the exact on-disk policy. Only watchdog context is stubbed.
+    home = service._profile_home('p1')
+    monkeypatch.setattr(service, 'active_profile', lambda: 'p1')
+    monkeypatch.setattr(service, 'routing_config', Service.routing_config.__get__(service))
+    monkeypatch.setattr('hermes_constants.get_hermes_home', lambda: home)
+    monkeypatch.setattr('model_router.native_watchdog.verify_routed_binding', lambda *a: True)
+    router = nd.ModelRouterProvider(home, lambda: service)
+    for definition, fallback in ((QA, expected['chain']), (DOC, [])):
+        routed = router.route_task({'purpose': definition['id'], 'goal': 'fixture only'}, save.config('p1')['delegation'])
+        assert routed['model'] == 'main' and routed['fallback_providers'] == fallback
+    assert {name: save.config_bytes(name) for name in before} == before
+
+
+def test_real_settings_can_remove_only_the_named_undefined_slot_selection(run_save):
+    save = run_save('orphan-cleanup-custom')
+    assert save.result['disabled'] is False, save.result['alerts']
+    assert save.attempts == ['delegation-preview']
+    assert [r['status'] for r in save.receipts] == ['applied']
+    former = save.stored_policy('default')
+    assert ORPHAN in former['custom_fallbacks']
+    del former['custom_fallbacks'][ORPHAN]
+    assert save.policy('default') == former
+    assert all(save.config_bytes(name) == save.before[name] for name in ('p1', 'p2'))
+
+
+def test_recreated_slot_cleanup_never_submits_surviving_spare_models(run_save):
+    save = run_save('inactive-cleanup-custom')
+    assert save.attempts == ['delegation-preview']
+    [(operation, body)] = save.submissions
+    [update] = body['updates']
+    assert operation == 'delegation-preview' and update['profile'] == 'default'
+    assert update['custom_slot_policy_patch'] == {QA['id']: OFF} and update['allow_additional_cost'] is False
+    assert update['clear_inactive_custom_spares'] == [QA['id']]
+    assert save.policy('default')['schema'] == 2
+    assert all(save.config_bytes(name) == save.before[name] for name in ('p1', 'p2'))
+
+
+def test_deleting_one_active_row_does_not_erase_receiving_profiles_old_list(run_save):
+    save = run_save('receiver-inactive-custom')
+    assert save.result['disabled'] is True
+    assert any('p1:' in text and '사용되지 않는 이전 목록' in text for text in save.result['alerts'])
+    assert save.submissions == [] and save.attempts == []
+    assert all(save.config_bytes(name) == save.before[name] for name in ('default', 'p1', 'p2'))
 
 
 @pytest.mark.parametrize('slot', ['builtin', 'custom'])

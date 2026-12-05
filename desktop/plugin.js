@@ -2985,7 +2985,7 @@ export function planNativeDelegationBatch(revision, origin, targets, draft, base
 const validStoreSha = sha => sha === 'absent' || (typeof sha === 'string' && /^[0-9a-f]{64}$/.test(sha))
 const saveAuthority = data => ({ baseIdentity: data?.readiness_context?.base_identity, revision: data?.revision, storeSha: data?.store_sha256, unifiedSaveSchema: data?.slot_capabilities?.unified_save_schema ?? null, builtinBatchSchema: data?.slot_capabilities?.builtin_v3_batch_schema ?? null, customPolicySchema: data?.slot_capabilities?.custom_slot_policy_schema ?? null })
 
-// Rebuild only the custom delta, never copy another slot's consent. A fresh total digest
+// Rebuild only the custom delta, never copy another slot's save receipt. A fresh total digest
 // is a CAS token, not permission: authorize each edited raw row against the frozen DTO first.
 function prepareCustomStep(intent, status, revision, storeSha, readback = false) {
   const { origin, targets, backend, edits, baseIdentity, baselines } = intent
@@ -2999,7 +2999,11 @@ function prepareCustomStep(intent, status, revision, storeSha, readback = false)
   if (!validStoreSha(storeSha) || status.store_sha256 !== storeSha || status.revision !== revision) throw new Error('공유 저장소가 바뀌었습니다. 상태를 새로고침하고 다시 확인하세요.')
   const defs = customSlotDefinitions(status)
   for (const edit of edits) {
-    if (edit.invalid || !edit.definition || !sameValue(defs.find(slot => slot.id === edit.id), edit.definition)) throw new Error(`사용자지정 슬롯 정의가 바뀌었습니다: ${edit.id}. 상태를 새로고침하고 다시 확인하세요.`)
+    const definition = defs.find(slot => slot.id === edit.id) || null
+    if ((edit.orphan || edit.archive) && (targets.length !== 1 || targets[0] !== origin || edit.value?.mode !== 'off' || (edit.orphan && edit.definition !== null))) {
+      throw new Error(`${edit.id}: 사용되지 않는 예비 목록을 지우려면 불러온 프로필만 선택하세요.`)
+    }
+    if (edit.invalid || (!edit.orphan && !edit.definition) || !sameValue(definition, edit.definition)) throw new Error(`사용자지정 슬롯 정의가 바뀌었습니다: ${edit.id}. 상태를 새로고침하고 다시 확인하세요.`)
     if (!sameValue(edit.authority, intent.editAuthority)) throw new Error(`${edit.id}: 편집을 시작한 설치 또는 저장소 기준이 바뀌었습니다. 새로고침 후 다시 편집하세요.`)
     const issue = nativePolicyEntryError(edit.value)
     if (issue) throw new Error(`${edit.id}: ${issue}`)
@@ -3018,6 +3022,10 @@ function prepareCustomStep(intent, status, revision, storeSha, readback = false)
     if (reason || dto?.backend !== backend || dto.custom_slot_policy_supported !== true || dto.custom_policy_schema !== 1 || !PREPARATION_ID_RE.test(dto.digest || '')) throw new Error(`${name}: ${reason || '선택한 방식의 사용자지정 예비 모델 저장을 지원하지 않습니다.'}`)
     for (const edit of edits) {
       const { id } = edit
+      const inactive = dto.inactive_custom_spares?.[backend]
+      if (!readback && targets.includes(name) && Array.isArray(inactive) && inactive.includes(id) && !edit.archive) {
+        throw new Error(`${name}: ${id}에는 사용되지 않는 이전 목록이 있습니다. 해당 프로필에서 이전 목록을 직접 지우세요.`)
+      }
       const value = targets.includes(name) ? valueFor(name, edit) : edit.value
       if (readback && targets.includes(name)) {
         const policy = backend === 'model-router-auto' ? dto.auto_custom_slot_policy : dto.custom_slot_policy
@@ -3033,7 +3041,9 @@ function prepareCustomStep(intent, status, revision, storeSha, readback = false)
     ...(!targets.includes(origin) ? { expected_origin: { profile: origin, digest: digests[origin] } } : {}),
     updates: targets.map(profile => {
       const customPatch = Object.fromEntries(edits.map(edit => [edit.id, valueFor(profile, edit)]))
+      const cleanup = edits.filter(edit => edit.orphan || edit.archive).map(edit => edit.id)
       return { profile, backend, expected_digest: digests[profile], allow_profile_access: false,
+        ...(cleanup.length ? { clear_inactive_custom_spares: cleanup } : {}),
         custom_slot_policy_patch: customPatch, allow_additional_cost: Object.values(customPatch).some(entry => entry.mode === 'custom') }
     }) } }
 }
@@ -3410,10 +3420,13 @@ function NativeDelegationCard({ dto, draft, targets, disabled, onChange, catalog
       const edits = { ...current.customEdits }
       const prior = edits[token]
       const value = customSlotEntry(map, slot)
+      const definition = prior?.definition || slots.definitions.find(item => item.id === slot) || null
+      const inactive = dto?.inactive_custom_spares?.[current.backend]
       if (sameValue(value, customSlotEntry(slots.frozenNative?.[key], slot))) delete edits[token]
       else edits[token] = { ...prior, id: slot, backend: current.backend, value, removals,
         authority: prior?.authority || deepClone(slots.editAuthority),
-        definition: prior?.definition || slots.definitions.find(item => item.id === slot) || null }
+        definition, orphan: definition === null && action === 'replace' && value.mode === 'off',
+        archive: Array.isArray(inactive) && inactive.includes(slot) }
       return { ...current, spareRowOrigins: rowOrigins, [key]: map, customEdits: edits }
     }
     const removed = { ...current.spareRemovals }
@@ -3427,6 +3440,10 @@ function NativeDelegationCard({ dto, draft, targets, disabled, onChange, catalog
   const backendOptions = [...unlisted.map(value => ({ value, label: NATIVE_DELEGATION_LEGACY_LABELS[value] || '현재 별도 고급 설정', disabled: true })), ...NATIVE_DELEGATION_BACKENDS]
   const canRevertBackend = Boolean(draft && typeof dto?.backend === 'string' && !nativeBackendSelectable(dto.backend) && draft.backend !== dto.backend)
   const otherWarnings = Array.isArray(dto?.warnings) ? dto.warnings.filter(code => code !== 'profile_target_missing_remove_from_allowlist') : []
+  const savedCustom = draft?.backend === 'model-router-auto' ? dto?.auto_custom_slot_policy : dto?.custom_slot_policy
+  const orphanRows = customSpareReady ? Object.entries(savedCustom || {}).filter(([id, row]) =>
+    row?.mode === 'custom' && Array.isArray(row.chain) && !slots.definitions.some(definition => definition.id === id)
+    && !draft?.customEdits?.[`${draft.backend}/${id}`]) : []
   const slotCard = slot => {
     const declaration = slots.draft[slot.id]
     if (!declaration) return null  // a draft seeded from an incomplete status shows no card rather than failing the page
@@ -3437,7 +3454,10 @@ function NativeDelegationCard({ dto, draft, targets, disabled, onChange, catalog
     const spare = spareReady && !slot.custom ? nativeDraftSlotPolicy(draft)[slot.id] : null
     const customSpare = slot.custom && customSpareReady ? (nativeDraftCustomSlotPolicy(draft)[slot.id] || { mode: 'off', chain: [] }) : null
     const activeSpare = slot.custom ? customSpare : spare
-    const customExpired = Boolean(slot.custom && customSpare && customSpare.mode === 'custom' && !Array.isArray(customSpare.chain))
+    const customSpareUnavailable = Boolean(slot.custom && customSpare && customSpare.mode === 'custom' && !Array.isArray(customSpare.chain))
+    const inactiveSlots = dto?.inactive_custom_spares?.[draft?.backend]
+    const inactiveSavedSpare = Boolean(slot.custom && customSpare &&
+      Array.isArray(inactiveSlots) && inactiveSlots.includes(slot.id) && Array.isArray(savedCustom?.[slot.id]?.chain))
     const firstSpare = spare?.mode === 'custom' ? spare.chain?.[0] : null
     const promotable = Boolean(firstSpare?.provider && firstSpare?.model && resolved?.provider && resolved?.model &&
       String(resolved.reasoning || '').trim() && !locked && !primaryLocked && typeof slots.onPromoteSpare === 'function' &&
@@ -3461,14 +3481,21 @@ function NativeDelegationCard({ dto, draft, targets, disabled, onChange, catalog
     ]
     const notes = [
       promoteNote,
-      customExpired ? jsx('p', { id: `slot-${slot.id}-custom-expired`, role: 'note', style: styles.warning,
-        children: '저장된 사용자지정 슬롯 정의가 바뀌어 예비 모델 승인이 만료되었습니다. 예비 모델을 다시 확인해 저장하거나 사용 안 함으로 바꾸세요.' }) : null,
+      customSpareUnavailable ? jsx('p', { id: `slot-${slot.id}-custom-spare-unavailable`, role: 'note', style: styles.warning,
+        children: '저장된 예비 모델 목록을 확인할 수 없습니다. 사용 안 함 상태와는 다릅니다. 플러그인 업데이트 및 연결 상태를 확인하세요.' }) : null,
+      inactiveSavedSpare ? jsx('p', { id: `slot-${slot.id}-inactive-saved-spare`, role: 'note', style: styles.warning,
+        children: '이전 슬롯의 목록은 현재 슬롯에 사용되지 않습니다. 새 예비 모델을 고르려면 먼저 이전 목록을 지우고 저장하세요.' }) : null,
       sameAsCoder ? jsx('p', { id: 'slot-verify-same-model-note', role: 'note', style: styles.hint, children: '‘코드 · 복잡’과 같은 모델입니다. 같은 모델이 하는 검수는 다른 모델이 하는 검수와 같지 않습니다.' }) : null
     ]
     const ids = { root: `slot-${slot.id}-fallback`, mode: `slot-${slot.id}-fallback-mode`, add: `slot-${slot.id}-fallback-add`,
       picker: index => `slot-${slot.id}-spare-picker-${index}`, provider: index => `slot-${slot.id}-spare-provider-${index}`, model: index => `slot-${slot.id}-spare-model-${index}`,
       up: index => `slot-${slot.id}-spare-up-${index}`, down: index => `slot-${slot.id}-spare-down-${index}`, remove: index => `slot-${slot.id}-spare-remove-${index}` }
-    const spareEditor = activeSpare ? jsx(SpareChainEditor, { ids, mode: activeSpare.mode, chain: activeSpare.chain, disabled: locked, catalog,
+    const spareEditor = inactiveSavedSpare ? jsxs('div', { id: ids.root, children: [
+      jsx('p', { style: styles.hint, children: savedCustom[slot.id].chain.map(item => `${item.provider}/${item.model}`).join(' → ') }),
+      jsx(Button, { id: `slot-${slot.id}-clear-inactive-spare`, size: 'sm', variant: 'secondary', disabled: locked,
+        onClick: () => updateSparePolicy(slot.id, () => activeSpare.mode === 'off' ? savedCustom[slot.id] : { mode: 'off', chain: [] }, 'replace'),
+        children: activeSpare.mode === 'off' ? '목록 지우기 취소' : '이전 목록 지우기' })
+    ] }) : activeSpare ? jsx(SpareChainEditor, { ids, mode: activeSpare.mode, chain: activeSpare.chain, disabled: locked, catalog,
       onPromote: !slot.custom && promotable ? () => slots.onPromoteSpare(slot.id) : null,
       onMode: mode => updateSparePolicy(slot.id, current => {
         const chain = Array.isArray(current.chain) ? current.chain : []
@@ -3514,8 +3541,16 @@ function NativeDelegationCard({ dto, draft, targets, disabled, onChange, catalog
         slots.support.available && !slots.support.editable ? jsx('p', { id: 'slot-blocked-note', role: 'note', style: styles.warning, children: `다음 프로필의 플러그인을 먼저 업데이트해야 슬롯별 모델을 저장할 수 있습니다: ${slots.support.blocking.join(', ')}. 그때까지 아래 슬롯 모델은 읽기 전용입니다.` }) : null,
         slots.support.available && !spareReady ? jsx('p', { id: 'slot-spare-update-note', role: 'note', style: styles.hint, children: '슬롯별 예비 모델은 이 프로필의 플러그인을 업데이트한 뒤 설정할 수 있습니다.' }) : null,
         slots.support.available && slots.support.editable && slots.firstSave ? jsx('p', { id: 'slot-first-save-note', role: 'note', style: styles.warning, children: '슬롯 설정을 처음 저장하기 전에: 플러그인을 업데이트한 뒤 다시 시작하지 않은 Hermes 창이나 게이트웨이가 있으면 먼저 다시 시작하세요. 이전 버전으로 실행 중인 곳은 슬롯 설정을 읽지 못해, 다시 시작할 때까지 맡긴 작업을 거절합니다.' }) : null,
-        customSpareReady && (draft?.backend === 'model-router-auto' ? dto?.auto_policy_schema !== 3 : dto?.policy_schema !== 3) ? jsx('p', { id: 'custom-spare-first-save-note', role: 'note', style: styles.warning, children: '사용자지정 슬롯 예비 모델을 처음 저장하기 전에: 플러그인을 업데이트한 뒤 다시 시작하지 않은 Hermes 창이나 게이트웨이가 있으면 먼저 다시 시작하세요. 이전 버전은 사용자지정 예비 모델을 읽지 못합니다. 이 승인은 공유 저장소 리비전에 묶여, 모델·슬롯 등 저장소를 바꾸면 만료됩니다. 만료되면 재승인하거나 사용 안 함으로 바꿀 때까지 해당 사용자지정 작업이 거절됩니다.' }) : null,
+        customSpareReady && (draft?.backend === 'model-router-auto' ? dto?.auto_policy_schema !== 3 : dto?.policy_schema !== 3) ? jsx('p', { id: 'custom-spare-first-save-note', role: 'note', style: styles.warning, children: '이전 버전은 사용자지정 슬롯 예비 모델을 읽지 못합니다. 처음 저장하기 전에 각 대상 프로필의 플러그인을 업데이트하고, 업데이트 전부터 열려 있던 Hermes 창이나 게이트웨이를 다시 시작하세요.' }) : null,
         slots.support.available && slots.draft ? jsx('div', { id: 'task-slot-cards', style: styles.roleGrid, children: taskSlots().map(slotCard) }) : null,
+        orphanRows.length ? jsxs('div', { role: 'note', style: styles.hint, children: [
+          jsx('p', { children: '현재 정의가 없는 슬롯의 목록입니다. 실행에는 쓰지 않습니다. 이 목록을 지우려면 불러온 프로필만 적용 대상으로 선택한 뒤 저장하세요.' }),
+          ...orphanRows.map(([id, row]) => jsxs('div', { style: styles.actions, children: [
+            jsx('span', { children: `${id}: ${row.chain.map(item => `${item.provider}/${item.model}`).join(' → ')}` }),
+            jsx(Button, { id: `slot-${id}-remove-orphan`, size: 'sm', variant: 'secondary', disabled: locked,
+              onClick: () => updateSparePolicy(id, () => ({ mode: 'off', chain: [] }), 'replace'), children: '목록 지우기' })
+          ] }, id))
+        ] }) : null,
         spareReady && (TASK_SLOTS.some(slot => nativeDraftSlotPolicy(draft)[slot.id].mode === 'custom') ||
           (customSpareReady && Object.values(nativeDraftCustomSlotPolicy(draft)).some(entry => entry?.mode === 'custom'))) ? jsx('p', { id: 'slot-spare-cost-note', role: 'note', style: styles.warning, children: `예비 모델을 저장하면 선택한 ${selected.length}개 프로필에서 필요할 때 그 모델로 이어서 실행합니다. 제공자의 요금제에 따라 사용량이나 비용이 늘 수 있습니다.` }) : null
       ] }) : null,
@@ -5165,7 +5200,7 @@ function RouterPage({ ctx: pluginContext }) {
     setNativeDelegationDraft(current => current ? updater(current) : current)
   }
 
-  // One click holds runSave's lock across narrow plans; custom consent is issued last.
+  // One click holds runSave's lock across narrow plans; the custom patch uses the final checkpoint.
   const saveModelSection = () => {
     if (renderGeneration !== generationRef.current || revisionChanged || !currentRow || !draft || !statusQuery.data ||
       setupPendingRef.current || profilePreparationLocked() || applyPendingRef.current || needsReloadRef.current || refreshPendingRef.current || !profileBaselines) return
@@ -7044,7 +7079,7 @@ export function ProfileJobsPanel({ ctx, scope, observer, executionData, refreshE
 export default {
   id: PLUGIN_ID,
   name: '모델 및 라우팅',
-  version: '0.20.2',
+  version: '0.20.3',
   defaultEnabled: false,
   register(ctx) {
     preparationStorage = ctx.storage || null

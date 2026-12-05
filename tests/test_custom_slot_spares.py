@@ -1,4 +1,4 @@
-"""Definition-bound native spare chains. Fake stores/homes only; no inference or gateway."""
+"""Saved native spare chains. Fake stores/homes only; no inference or gateway."""
 import copy
 import hashlib
 import json
@@ -8,6 +8,7 @@ import pytest
 from agent.delegation_provider import DelegationRouteError
 
 from model_router import native_delegation as nd, native_service, native_settings as ns
+from model_router.slots import GENERATION_FIELD
 from model_router.service import RevisionConflict
 from test_native_service import fixture  # noqa: F401 (pytest fixture)
 from test_slots import setup
@@ -108,6 +109,9 @@ def spares(fixture):
     (package / 'service.py').write_bytes(Path(native_service.__file__).with_name('service.py').read_bytes())
     plan = service.custom_slots_preview({'expected_revision': 0, 'custom_slots': [QA, DOC]})
     assert service.apply(plan['plan_id'])['status'] == 'applied'
+    legacy = json.loads(service.store_path.read_bytes())
+    del legacy[GENERATION_FIELD]  # Most service tests cover installed v3 profiles from before this update.
+    service.store_path.write_text(json.dumps(legacy), encoding='utf-8')
     writer('default', ns.KEY_BACKEND, 'model-router')
     calls.clear()
     return service, calls, writer
@@ -228,23 +232,22 @@ def test_version_and_byte_cas_apply_to_preview_apply_and_noop(spares):
     assert not calls
 
 
-def test_stale_consent_is_neither_disclosed_as_current_nor_reported_as_off(spares):
+def test_saved_chain_remains_visible_and_is_not_rewritten_after_store_hash_changes(spares):
     service, calls, writer = spares
     assert apply(service, request(service))['status'] == 'applied'
     before = service._read_native_delegation_snapshot('default').raw(ns.KEY_POLICY)
     service.store_path.write_bytes(service.store_path.read_bytes() + b' ')
     dto = native_service.status(service, 'default')
-    assert dto['custom_slot_policy'][QA['id']] == {'mode': 'custom'}
-    assert 'custom_slot_policy_definition_expired' in dto['warnings']
+    assert dto['custom_slot_policy'] == {QA['id']: ON, DOC['id']: OFF}
+    assert 'custom_slot_policy_definition_expired' not in dto['warnings']
     assert apply(service, request(service, {DOC['id']: ON}))['status'] == 'applied'
     kept = service._read_native_delegation_snapshot('default').raw(ns.KEY_POLICY)
-    assert kept['custom_fallbacks'][QA['id']] == before['custom_fallbacks'][QA['id']]  # omitted and still expired
-    assert apply(service, request(service))['status'] == 'applied'
-    renewed = service._read_native_delegation_snapshot('default').raw(ns.KEY_POLICY)
-    assert renewed['custom_fallbacks'][QA['id']]['consent'] != before['custom_fallbacks'][QA['id']]['consent']
+    assert kept['custom_fallbacks'][QA['id']] == before['custom_fallbacks'][QA['id']]
+    assert apply(service, request(service))['status'] == 'no_change'
+    assert service._read_native_delegation_snapshot('default').raw(ns.KEY_POLICY) == kept
     assert native_service.status(service, 'default')['custom_slot_policy'][QA['id']] == ON
-    renewed['custom_fallbacks'][QA['id']]['definition_ref'] = 'PRIVATE_CORRUPT_REF'
-    writer('default', ns.KEY_POLICY, renewed)
+    kept['custom_fallbacks'][QA['id']]['definition_ref'] = 'PRIVATE_CORRUPT_REF'
+    writer('default', ns.KEY_POLICY, kept)
     dto = native_service.status(service, 'default')
     assert dto['editable'] is False and dto['custom_slot_policy'][QA['id']] == {'mode': 'custom'}
     assert 'PRIVATE_CORRUPT_REF' not in json.dumps(dto) and '"consent"' not in json.dumps(dto)
@@ -263,7 +266,7 @@ def test_ambiguous_custom_write_is_partial_not_retried(spares, monkeypatch):
 
 
 @pytest.mark.parametrize('backend,provider', [('model-router', nd.ModelRouterProvider), ('model-router-auto', nd.ModelRouterAutoProvider)])
-def test_dispatch_checks_current_custom_definition_in_its_route_snapshot(tmp_path, monkeypatch, backend, provider):
+def test_dispatch_keeps_primary_and_exact_saved_chain_after_unrelated_store_changes(tmp_path, monkeypatch, backend, provider):
     service, _, _ = setup(tmp_path, monkeypatch)
     current = service._load_store()
     assert current is not None
@@ -271,26 +274,69 @@ def test_dispatch_checks_current_custom_definition_in_its_route_snapshot(tmp_pat
     service.apply(plan['plan_id'])
     monkeypatch.setattr('hermes_constants.get_hermes_home', lambda: service.root)
     monkeypatch.setattr('model_router.native_watchdog.verify_routed_binding', lambda *a: True)
-    _, _, refs = service._custom_slot_snapshot()
+    stored, _, refs = service._custom_slot_snapshot()
+    assert stored is not None
+    refs.update(ns.slot_generation_refs(stored[GENERATION_FIELD]))
     block = custom_block(backend=backend, refs=refs)
+    key = ns.KEY_AUTO_POLICY if backend == 'model-router-auto' else ns.KEY_POLICY
+    from test_native_service import put_path
+    from model_router.yaml_compat import yaml
+    path = service.root / 'config.yaml'
+    cfg = yaml.safe_load(path.read_bytes())
+    put_path(cfg, ns.KEY_BACKEND, backend)
+    put_path(cfg, key, block)
+    path.write_text(yaml.safe_dump(cfg), encoding='utf-8')
     router = provider(service.root, lambda: service)
     def run(purpose):
         return router.route_task({'purpose': purpose, 'execution': 'model', 'goal': 'fixture task'}, {'backends': {backend: block}})
-    assert run(QA['id'])['fallback_providers'] == ON['chain']
+    initial = run(QA['id'])
+    assert initial['fallback_providers'] == ON['chain']
     assert run(DOC['id'])['fallback_providers'] == [] and run('plan')['fallback_providers'] == []
     original = service.store_path.read_bytes()
-    for change in ('hash', 'definition', 'revision', 'removed'):
-        data = json.loads(original)
-        if change == 'definition':
-            data['custom_slots'][0]['label'] = 'Changed'
-        if change == 'revision':
-            data['revision'] += 1
-        if change == 'removed':
-            data['custom_slots'] = [DOC]
-        service.store_path.write_bytes(original + b' ' if change == 'hash' else json.dumps(data).encode())
-        with pytest.raises(DelegationRouteError):
-            run(QA['id'])
-        assert run('plan')['fallback_providers'] == []
+    service.store_path.write_bytes(original + b' ')
+    assert run(QA['id']) == initial
+    plan = service.custom_slots_preview({'expected_revision': json.loads(original)['revision'],
+        'custom_slots': [QA, {**DOC, 'label': 'Unrelated edit'}]})
+    assert service.apply(plan['plan_id'])['status'] == 'applied'
+    assert run(QA['id']) == initial
+    assert run(DOC['id'])['fallback_providers'] == []
+    # The session's originating backend was dormant when the earlier primary was read.
+    # The live policy becomes eligible only alongside the different primary.
+    put_path(cfg, ns.KEY_BACKEND, 'default')
+    path.write_text(yaml.safe_dump(cfg), encoding='utf-8')
+    native = service.native_route_config
+    def interleaved_primary(profile, *, custom_spares=False):
+        observed = native(profile, custom_spares=custom_spares)
+        if not custom_spares:
+            observed['slots'][QA['id']]['model'] = 'earlier-primary'
+            put_path(cfg, ns.KEY_BACKEND, backend)
+            path.write_text(yaml.safe_dump(cfg), encoding='utf-8')
+        return observed
+    with monkeypatch.context() as m:
+        m.setattr(service, 'native_route_config', interleaved_primary)
+        assert run(QA['id']) == {**initial, 'model': 'earlier-primary', 'fallback_providers': []}
+    assert run(QA['id']) == initial
+    put_path(cfg, key, {k: v for k, v in block.items() if k != 'fallbacks'})
+    path.write_text(yaml.safe_dump(cfg), encoding='utf-8')
+    assert run(QA['id']) == {**initial, 'fallback_providers': []}
+    # An existing session still holds the old ON block; a live OFF must never resurrect it.
+    put_path(cfg, key, ns.build_slot_policy_block('default', ns.default_slot_policy(), False, backend=backend))
+    path.write_text(yaml.safe_dump(cfg), encoding='utf-8')
+    assert run(QA['id']) == {**initial, 'fallback_providers': []}
+    stored_after_edit = service._load_store()
+    assert stored_after_edit is not None
+    revision = stored_after_edit['revision']
+    removed = service.custom_slots_preview({'expected_revision': revision, 'custom_slots': [DOC]})
+    assert service.apply(removed['plan_id'])['status'] == 'applied'
+    with pytest.raises(DelegationRouteError):
+        run(QA['id'])
+    recreated = service.custom_slots_preview({'expected_revision': revision + 1, 'custom_slots': [QA, DOC]})
+    assert service.apply(recreated['plan_id'])['status'] == 'applied'
+    assert run(QA['id']) == {**initial, 'fallback_providers': []}
+    # Restoring a profile after recreation must not revive the exact old ON row.
+    put_path(cfg, key, block)
+    path.write_text(yaml.safe_dump(cfg), encoding='utf-8')
+    assert run(QA['id']) == {**initial, 'fallback_providers': []}
 
 
 @pytest.mark.parametrize('origin,key,when', [('default', ns.KEY_POLICY, 'preview'), ('p2', ns.KEY_AUTO_POLICY, 'preview'),
@@ -321,6 +367,72 @@ def test_slot_deletion_refuses_dormant_or_concurrently_saved_spares(spares, monk
             service.apply(plan['plan_id'])
     assert service.store_path.read_bytes() == original
     assert len(calls) == 1 and service._read_native_delegation_snapshot(origin).raw(key) == block
+
+
+def test_recreated_slot_shows_but_does_not_adopt_an_old_spare_and_can_clear_it(spares):
+    service, calls, writer = spares
+    old = json.loads(service.store_path.read_bytes())
+    deleted = service.custom_slots_preview({'expected_revision': old['revision'], 'custom_slots': [DOC]})
+    assert service.apply(deleted['plan_id'])['status'] == 'applied'
+    add = {'expected_revision': old['revision'] + 1, 'custom_slots': [QA, DOC]}
+    plan = service.custom_slots_preview(add)
+    assert service.apply(plan['plan_id'])['status'] == 'applied'
+    orphan = custom_block()
+    writer('default', ns.KEY_POLICY, orphan)
+    dto = native_service.status(service, 'default')
+    assert dto['inactive_custom_spares'] == {'model-router': [QA['id']], 'model-router-auto': []}
+    assert dto['custom_slot_policy'][QA['id']] == ON
+    for chain in (ON['chain'][1:], ON['chain']):
+        with pytest.raises(ValueError, match='clear the inactive'):
+            service.delegation_preview(request(service, {QA['id']: {**ON, 'chain': chain}}))
+    with pytest.raises(ValueError, match='explicitly name exactly'):
+        service.delegation_preview(request(service, {QA['id']: OFF}, False))
+    cleanup = request(service, {QA['id']: OFF}, False, clear_inactive_custom_spares=[QA['id']])
+    batch = {**cleanup, 'updates': [*cleanup['updates'], *request(service, {QA['id']: OFF}, False, profile='p1')['updates']]}
+    with pytest.raises(ValueError, match='one explicit target'):
+        service.delegation_preview(batch)
+    assert service._read_native_delegation_snapshot('default').raw(ns.KEY_POLICY) == orphan
+    plan = service.delegation_preview(cleanup)
+    plan_file = service.store_path.parent / 'plans' / (plan['plan_id'] + '.json')
+    payload = json.loads(plan_file.read_bytes())
+    del payload['records'][0]['inactive_cleanup']
+    plan_file.write_text(json.dumps(payload), encoding='utf-8')
+    with pytest.raises(RevisionConflict, match='does not match the planned removal'):
+        service.apply(plan['plan_id'])
+    assert service._read_native_delegation_snapshot('default').raw(ns.KEY_POLICY) == orphan
+    assert apply(service, cleanup)['status'] == 'applied'
+    status = native_service.status(service, 'default')
+    assert status['custom_slot_policy'][QA['id']] == OFF
+    assert not status['inactive_custom_spares']['model-router']
+    assert apply(service, request(service))['status'] == 'applied'
+    stored = service._load_store()
+    assert stored is not None
+    active = service._read_native_delegation_snapshot('default').raw(ns.KEY_POLICY)['custom_fallbacks'][QA['id']]
+    assert active['definition_ref'] == ns.slot_generation_refs(stored[GENERATION_FIELD])[QA['id']]
+
+
+def test_full_restored_policy_can_clear_exact_orphan_and_save_active_chain_together(spares):
+    service, calls, writer = spares
+    orphan_ids = [f'custom:old-{i}' for i in range(4)]
+    definitions = [{'id': slot, 'label': slot, 'description': 'fixture'} for slot in orphan_ids]
+    archived = custom_block(patch=dict.fromkeys(orphan_ids, ON), refs=ns.custom_definition_refs(17, 'a' * 64, definitions))
+    writer('default', ns.KEY_POLICY, archived)
+    dto = native_service.status(service, 'default')
+    assert all(dto['custom_slot_policy'][slot] == ON for slot in orphan_ids)
+    assert set(orphan_ids) <= dto['custom_row_digests']['model-router'].keys()
+    with pytest.raises(ValueError, match='remove unused'):
+        service.delegation_preview(request(service))
+    for edit in ({orphan_ids[0]: ON}, {'custom:absent': OFF}):
+        with pytest.raises(ValueError, match='permit OFF only'):
+            service.delegation_preview(request(service, edit, cost=ON in edit.values()))
+    assert len(calls) == 1
+    with pytest.raises(ValueError, match='explicitly name exactly'):
+        service.delegation_preview(request(service, {orphan_ids[0]: OFF, QA['id']: ON}))
+    assert apply(service, request(service, {orphan_ids[0]: OFF, QA['id']: ON},
+                                  clear_inactive_custom_spares=[orphan_ids[0]]))['status'] == 'applied'
+    stored = service._read_native_delegation_snapshot('default').raw(ns.KEY_POLICY)['custom_fallbacks']
+    assert set(stored) == {QA['id'], *orphan_ids[1:]}
+    assert all(stored[slot] == archived['custom_fallbacks'][slot] for slot in orphan_ids[1:])
 
 
 def test_plan_with_a_rebound_but_noncurrent_reference_is_refused(spares):
@@ -498,7 +610,7 @@ def test_builtin_batch_apply_refuses_custom_map_changed_inside_plan(spares):
     assert service._read_native_delegation_snapshot('default').raw(ns.KEY_POLICY) == old
 
 
-def test_row_fingerprint_binds_exact_raw_grant_not_redaction_or_store(spares):
+def test_row_fingerprint_binds_exact_saved_row_not_display_order_or_store(spares):
     service, _, writer = spares
     def dto():
         return native_service.status(service, 'default')
@@ -508,11 +620,11 @@ def test_row_fingerprint_binds_exact_raw_grant_not_redaction_or_store(spares):
     assert absent[QA['id']] != absent[DOC['id']]
     assert dto()['custom_row_digests']['model-router-auto'][QA['id']] != absent[QA['id']]
     first = {}
-    for ref, chain in [('a', ON), ('b', {**ON, 'chain': ON['chain'][::-1]})]:
+    for ref in ('a', 'b'):
         refs = ns.custom_definition_refs(900, ref * 64, [QA, DOC])
-        raw = custom_block(refs=refs, patch={QA['id']: chain})
+        raw = custom_block(refs=refs, patch={QA['id']: ON})
         writer('default', ns.KEY_POLICY, raw)
-        assert dto()['custom_slot_policy'][QA['id']] == {'mode': 'custom'}
+        assert dto()['custom_slot_policy'][QA['id']] == ON  # equal projection, distinct raw receipt
         assert tokens()[QA['id']] == digest(['default', 'model-router', QA['id'], raw['custom_fallbacks'][QA['id']]])
         assert tokens()[DOC['id']] == absent[DOC['id']]
         if ref == 'a':
@@ -525,7 +637,7 @@ def test_row_fingerprint_binds_exact_raw_grant_not_redaction_or_store(spares):
 
 def test_unified_checkpoints_and_effective_readback_across_narrow_transactions(spares):
     service, _, writer = spares
-    # One untouched stale approval must survive all five writes without renewal.
+    # One untouched selection and its old save receipt must survive all five writes.
     writer('default', ns.KEY_POLICY, custom_block(patch={DOC['id']: ON}))
     original = service._read_native_delegation_snapshot('default').raw(ns.KEY_POLICY)['custom_fallbacks'][DOC['id']]
     status = service.status()
@@ -573,7 +685,7 @@ def test_unified_checkpoints_and_effective_readback_across_narrow_transactions(s
         assert block['custom_fallbacks'][DOC['id']] == original
         expected_ref = ns.custom_definition_refs(checkpoint['revision'], checkpoint['store_sha256'], [QA, DOC])[QA['id']]
         assert block['custom_fallbacks'][QA['id']]['definition_ref'] == expected_ref
-    assert native_service.status(service, 'default')['custom_slot_policy'] == {QA['id']: ON, DOC['id']: {'mode': 'custom'}}
+    assert native_service.status(service, 'default')['custom_slot_policy'] == {QA['id']: ON, DOC['id']: ON}
     assert step(service.delegation_preview, request(service))['status'] == 'no_change'
 
 
@@ -600,7 +712,7 @@ def excluded_origin(spares):
         package = service._profile_home(name) / 'plugins/model-router/model_router'
         (package / 'service.py').write_bytes(Path(native_service.__file__).with_name('service.py').read_bytes())
         writer(name, ns.KEY_BACKEND, 'model-router')
-    writer('p1', ns.KEY_POLICY, custom_block(origin='p1'))  # valid expired consent, redacted in the DTO
+    writer('p1', ns.KEY_POLICY, custom_block(origin='p1'))  # original receipt from a different revision
     body = request(service, backend='model-router', allow_profile_access=False)
     body['updates'] += request(service, profile='p2')['updates']
     body['expected_origin'] = {'profile': 'p1', 'digest': native_service.status(service, 'p1')['digest']}
@@ -628,7 +740,7 @@ def test_excluded_origin_changed_after_preview_blocks_all_writes(excluded_origin
     if change == 'raw-row':
         writer('p1', ns.KEY_POLICY, custom_block(origin='p1', patch={QA['id']: {**ON, 'chain': ON['chain'][::-1]}}))
         dto = native_service.status(service, 'p1')
-        assert dto['custom_slot_policy'][QA['id']] == {'mode': 'custom'}  # same projection
+        assert dto['custom_slot_policy'][QA['id']]['chain'] == ON['chain'][::-1]
         assert dto['digest'] != body['expected_origin']['digest']
         body['expected_origin']['digest'] = dto['digest']  # cannot rebase the issued plan
     elif change == 'deleted':
