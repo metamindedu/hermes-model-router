@@ -20,4 +20,5 @@ provides_hooks:
 provides_middleware:
   - tool_execution
   - llm_request
+  - llm_execution
 requires_env: []

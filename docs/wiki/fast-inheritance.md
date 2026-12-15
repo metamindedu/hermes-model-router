@@ -29,4 +29,15 @@ native runtime-restored 알림은 메인 요청 경로가 복원됐다는 의미
 - 활성 agent의 모델·제공자·전송과 middleware 문맥뿐 아니라 실제 요청 model/extra_body.model도 일치해야 유료 등급을 추가한다. Codex alias는 기존 native 메타데이터가 인정하는 관계만 허용한다.
 - 전역 native child 캐시의 TTL/크기 정리가 유료 옵션 정제를 해제하면 안 된다. native 생성 dispatch가 복사한 문맥에 정확한 child 계보 증거를 유지하고, stop/unload·외부 프로필·다른 child ID에 적용하지 않는다. 실제 생성 dispatch 없이 hook만 호출한 빈 캐시 테스트는 이 경계를 검증하지 못한다.
 
+## Execution evidence
+
+`hermes --profile <name> model-router speed-evidence --body '{"limit":20}'` reads the latest records for the selected profile. Add `child_session_id` to filter by the exact native child session. The journal stores the last 4,096 observed attempts per profile; it does not rewrite old records, the Hermes `state.db`, or `route.service_tier`. That existing field describes native child configuration, not a request rewrite.
+
+- `parent_speed_mode` is the plugin's frozen parent setting, not a model capability. `plugin_tier` is the tier the inheritance middleware added, if any.
+- `requested_service_tier` is what the plugin observes at Hermes's `llm_execution` boundary, after request middleware. `request_tier_field: omitted` means no tier/speed field was present; `null` is not an assertion of Normal. If the host or a downstream transport reissues, rewrites or intercepts the request after this boundary, those later operations are not observed here.
+- `provider_served_tier` comes only from explicit returned response metadata; `null` means unavailable (including streams whose host adapter drops the tier). `served_tier_status: reported_different` records a returned tier different from the request without guessing why. Neither field is billing evidence, and `outcome: returned` is not a guarantee that Hermes accepted the response.
+- `request_reason` distinguishes a normal parent, an expired window, an ineligible route, a native model/tier rejection, an unavailable resolver or parent observation, and a tier removed or changed after the inheritance decision. `native_tier_unsupported` is based on this build's native resolution for that request, not on a plugin model list.
+- Provider, model and fallback state are observed per attempt. Retries or a switch to a spare can share a logical `api_request_id`; they produce separate rows. Calls that bypass `llm_execution` are absent. A target-profile child is only observed in its execution profile when that profile exposes the middleware; an origin's Fast decision is never inferred or sent across profile boundaries.
+- The journal is best-effort and contains only identifiers and speed/route metadata. No prompt, response content, credential, endpoint, or failure message is recorded. An unavailable observer or a write failure must not block existing Fast inheritance, native delegation registration, or the actual model call.
+
 관련: [[index]], [[fallback-boundaries]], [[profile-boundaries]].

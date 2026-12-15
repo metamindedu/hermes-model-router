@@ -686,7 +686,9 @@ def _release_policy(capture: _Capture) -> dict[str, str] | None:
         not isinstance(hooks, list) or any(not isinstance(item, str) for item in hooks)
         or len(hooks) != len(_EXPECTED_HOOKS) or set(hooks) != _EXPECTED_HOOKS
         or not isinstance(middleware, list) or any(not isinstance(item, str) for item in middleware)
-        or len(middleware) != len(_EXPECTED_MIDDLEWARE) or set(middleware) != _EXPECTED_MIDDLEWARE
+        or (len(middleware) != len(set(middleware)) or set(middleware) not in (
+            _EXPECTED_MIDDLEWARE, _EXPECTED_MIDDLEWARE | {"llm_execution"},
+        ))
         or manifest.get("requires_env") != [] or "capabilities" in manifest
     ):
         return None

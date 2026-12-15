@@ -10,6 +10,7 @@ import contextvars
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import inspect
+import logging
 import math
 import os
 from collections import OrderedDict
@@ -34,6 +35,13 @@ _STATIC_MODES = frozenset({"normal", "priority", "ultrafast"})
 _OPENAI_PROVIDERS = frozenset({"openai", "openai-api", "openai-codex"})
 _API_MODES = frozenset({"chat_completions", "codex_responses"})
 _FAST_FIELDS = frozenset({"service_tier", "speed"})
+_FAST_TRACE_SOURCE = "model-router-fast-inheritance"
+_FAST_REASONS = frozenset({
+    'parent_normal', 'clock_unavailable', 'parent_window_expired',
+    'runtime_route_unverified', 'route_not_eligible', 'native_resolver_unavailable',
+    'native_tier_unsupported', 'applied',
+})
+_LOG = logging.getLogger(__name__)
 
 # These limits bound stale asynchronous children without imposing a Fast window
 # or a task-runtime limit. Expired snapshots still retain their original expiry.
@@ -350,11 +358,22 @@ def apply_fast_snapshot(
     inherited stale paid ``service_tier``/``speed`` fields; only an eligible,
     unexpired OpenAI first-party route receives a native-resolver-approved tier.
     """
+    return _fast_decision(
+        request, snapshot, model=model, provider=provider, base_url=base_url, api_mode=api_mode,
+        runtime_verified=runtime_verified, wall_clock=wall_clock, resolver=resolver,
+    )[0]
+
+
+def _fast_decision(
+    request, snapshot, *, model, provider, base_url, api_mode, runtime_verified=True,
+    wall_clock=time.time, resolver=None,
+):
+    """Return the existing request decision and its reason from the same resolver call."""
     if not isinstance(request, Mapping):
         raise ValueError("LLM request must be a mapping")
     result = dict(request)
     if snapshot is None:
-        return result
+        return result, "parent_mode_unavailable"
     clean_snapshot = validate_fast_snapshot(snapshot)
     assert clean_snapshot is not None
 
@@ -369,14 +388,16 @@ def apply_fast_snapshot(
 
     mode = clean_snapshot["mode"]
     if mode == "normal":
-        return result
+        return result, "parent_normal"
     if mode in _BOUNDED_MODES:
         try:
             now = wall_clock()
-            if not _finite_number(now) or float(now) >= float(clean_snapshot["expires_at"]):
-                return result
+            if not _finite_number(now):
+                return result, "clock_unavailable"
+            if float(now) >= float(clean_snapshot["expires_at"]):
+                return result, "parent_window_expired"
         except Exception:
-            return result
+            return result, "clock_unavailable"
 
     provider_name = provider.lower() if isinstance(provider, str) else ""
     base = base_url if isinstance(base_url, str) else ""
@@ -385,26 +406,26 @@ def apply_fast_snapshot(
             or not _request_model_matches_runtime(
                 request, model=model, provider=provider, api_mode=api_mode,
             )):
-        return result
+        return result, "runtime_route_unverified"
     if (provider_name not in _OPENAI_PROVIDERS or api_mode not in _API_MODES
             or not isinstance(model, str) or not model
             or not _first_party_route(provider_name, base)):
-        return result
+        return result, "route_not_eligible"
     if provider_name == "openai-codex" and api_mode != "codex_responses":
-        return result
+        return result, "route_not_eligible"
 
     resolve = resolver or _native_resolver
     tier_arg = "ultrafast" if mode == "ultrafast" else None
     try:
         resolved = resolve(model_id=model, provider=provider_name, base_url=base or None, tier=tier_arg)
     except Exception:
-        return result
+        return result, "native_resolver_unavailable"
     expected_tier = "ultrafast" if mode == "ultrafast" else "priority"
     if not isinstance(resolved, Mapping) or resolved.get("service_tier") != expected_tier:
         # In particular, no Ultrafast -> Priority downgrade.
-        return result
+        return result, "native_tier_unsupported"
     result["service_tier"] = expected_tier
-    return result
+    return result, None
 
 
 class FastInheritanceController:
@@ -417,6 +438,7 @@ class FastInheritanceController:
         self._lock = threading.RLock()
         self._children: OrderedDict[str, _ChildBinding] = OrderedDict()
         self._registrations: list[Any] = []
+        self._speed_evidence: Any = None
         self._closed = False
 
     @property
@@ -769,7 +791,7 @@ class FastInheritanceController:
             type(runtime_api_mode) is str and runtime_api_mode == kwargs.get("api_mode"),
         ))
         try:
-            updated = apply_fast_snapshot(
+            updated, reason = _fast_decision(
                 request,
                 snapshot,
                 model=runtime_model if isinstance(runtime_model, str) else None,
@@ -780,7 +802,88 @@ class FastInheritanceController:
             )
         except (TypeError, ValueError):
             return None
-        return {"request": updated, "source": "model-router-fast-inheritance"}
+        return {"request": updated, "source": _FAST_TRACE_SOURCE,
+                "name": snapshot['mode'], "reason": reason or 'applied'}
+
+    def _speed_row(self, evidence, session_id, turn_id, api_request_id, request, trace):
+        if not self._scope_is_current():
+            return None
+        session_id = _safe_identifier(session_id)
+        api_request_id = _safe_identifier(api_request_id)
+        if session_id is None or api_request_id is None:
+            return None
+        agent = self._active_agent(session_id)
+        identity = self._native_child_identity(agent, session_id)
+        routed = _ROUTED_FAST.get()
+        exact_route = (agent is not None and routed is not None and routed.profile == self.profile
+                       and routed.home_key == self.home_key and routed.session_id == session_id)
+        if identity is None:
+            if not exact_route:
+                return None
+            identity = (routed.snapshot['parent_session_id'], None)
+        if exact_route:
+            snapshot = routed.snapshot
+        else:
+            snapshot = self._read_child_snapshot(session_id, agent=agent)
+            if snapshot is None:
+                snapshot = self._creator_child_snapshot(session_id, agent)
+        provider = evidence.token(getattr(agent, 'provider', None))
+        model = evidence.token(getattr(agent, 'model', None))
+        api_mode = evidence.token(getattr(agent, 'api_mode', None))
+        tier, field, request_model = evidence.request_speed(request)
+        plugin_tier = None
+        mode = snapshot['mode'] if snapshot is not None else None
+        reason = 'parent_mode_unavailable' if mode is None else 'inheritance_decision_unobserved'
+        matches = [entry for entry in trace if isinstance(entry, dict)
+                   and entry.get('source') == _FAST_TRACE_SOURCE] if isinstance(trace, list) else []
+        if len(matches) == 1:
+            entry = matches[0]
+            candidate_mode, candidate_reason = entry.get('name'), entry.get('reason')
+            if (mode is not None and candidate_mode == mode
+                    and type(candidate_reason) is str and candidate_reason in _FAST_REASONS):
+                reason = candidate_reason
+                if reason == 'applied':
+                    plugin_tier = 'ultrafast' if mode == 'ultrafast' else 'priority'
+                    if field is None or (field == 'service_tier' and tier is None):
+                        reason = 'request_tier_unverified'
+                    else:
+                        reason = None if field == 'service_tier' and tier == plugin_tier else 'request_tier_changed'
+        fallback = getattr(agent, '_fallback_activated', None)
+        return {
+            'parent_session_id': identity[0], 'child_session_id': session_id, 'subagent_id': identity[1],
+            'turn_id': _safe_identifier(turn_id), 'api_request_id': api_request_id,
+            'provider': provider, 'model': model, 'api_mode': api_mode,
+            'request_model': request_model, 'parent_speed_mode': mode, 'plugin_tier': plugin_tier,
+            'requested_service_tier': tier, 'request_tier_field': field, 'request_reason': reason,
+            'fallback_activated': fallback if type(fallback) is bool else None,
+        }
+
+    def llm_execution_middleware(self, *, next_call, session_id=None, turn_id=None, api_request_id=None,
+                                 request=None, middleware_trace=None, **kwargs):
+        """Observe the built request and returned metadata; never alter or replay either."""
+        evidence = self._speed_evidence
+        row = None
+        if (evidence is not None and kwargs.get('aux_task') in (None, '') and kwargs.get('auxiliary') is not True
+                and kwargs.get('call_role') != 'auxiliary'):
+            try:
+                row = self._speed_row(evidence, session_id, turn_id, api_request_id, request, middleware_trace)
+            except Exception:
+                _LOG.debug('Subagent speed request evidence unavailable')
+        response = None
+        outcome = 'error'
+        try:
+            response = next_call()
+            outcome = 'returned'
+            return response
+        finally:
+            if row is not None:
+                try:
+                    row['outcome'] = outcome
+                    row['provider_served_tier'] = evidence.served_speed(
+                        response, provider=row['provider'], api_mode=row['api_mode'])
+                    evidence.record(self.home, row)
+                except Exception:
+                    _LOG.debug('Subagent speed execution evidence unavailable')
 
     def close(self) -> None:
         """Dispose plugin-owned primitive state without touching native children."""
@@ -832,6 +935,17 @@ def register_fast_inheritance(ctx: Any, home: str | Path) -> FastInheritanceCont
                 except Exception:
                     pass
         return None
+    # Load and register the observer only after the original Fast middleware.
+    # A missing/broken optional module (or an older host) must not prevent
+    # Fast or any subsequent native delegation provider from registering.
+    try:
+        from . import speed_evidence
+
+        controller._speed_evidence = speed_evidence
+        registrations.append(ctx.register_middleware("llm_execution", controller.llm_execution_middleware))
+    except Exception:
+        controller._speed_evidence = None
+        _LOG.debug('Optional subagent speed observer not registered')
     with _REGISTERED_LOCK:
         _REGISTERED_CONTROLLERS.add(controller)
     return controller

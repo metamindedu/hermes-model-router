@@ -26,7 +26,7 @@ def register(ctx):
             return False
 
     def cli_setup(parser):
-        parser.add_argument("operation", choices=["status", "preview", "fallback-preview", "delegation-preview", "initial-setup-preview", "custom-slots-preview", "apply", "stage", "role-proposal-context", "role-proposal", "profile-jobs-status", "profile-jobs-configure"])
+        parser.add_argument("operation", choices=["status", "preview", "fallback-preview", "delegation-preview", "initial-setup-preview", "custom-slots-preview", "apply", "stage", "role-proposal-context", "role-proposal", "profile-jobs-status", "profile-jobs-configure", "speed-evidence"])
         parser.add_argument("--body", default="{}")
 
     def cli_handler(args):
@@ -44,6 +44,10 @@ def register(ctx):
             body = json.loads(args.body)
             if not isinstance(body, dict):
                 raise ValueError("body must be an object")
+            if args.operation == "speed-evidence":
+                from .model_router.speed_evidence import recent
+                print("MODEL_ROUTER_JSON:" + json.dumps(recent(home, body), separators=(",", ":")))
+                return 0
             if args.operation == "stage":
                 from .model_router import staged_body
                 print("MODEL_ROUTER_JSON:" + json.dumps(staged_body.stage(home, body), separators=(",", ":")))
