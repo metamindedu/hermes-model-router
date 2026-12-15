@@ -30,14 +30,14 @@ test('Hermes default delegation is not offered but keeps a readable label', () =
 })
 
 test('the native part sends the drafted method and each target stored allow-list; it never writes default', () => {
-  const list = rows({ claire: 'model-router-profiles', other: 'model-router-auto' })
+  const list = rows({ caseqa: 'model-router-profiles', other: 'model-router-auto' })
   const draft = a.copyNativeDelegationDraft(list[0].native_delegation)
   draft.backend = 'model-router'
-  draft.profile_routes = { profiles: [{ name: 'claire', description: 'draft only' }], default: 'claire' }
+  draft.profile_routes = { profiles: [{ name: 'caseqa', description: 'draft only' }], default: 'caseqa' }
   draft.allowProfileAccess = true
   assert.equal(a.nativeDelegationDraftChanged(draft, list[0].native_delegation, 'native'), true)
   assert.equal(a.nativeDelegationDraftChanged(draft, list[0].native_delegation, 'profiles'), true)
-  const body = a.buildNativeDelegationBatchBody(3, 'claire', ['claire', 'other'], draft, baselines(list), list, 'native')
+  const body = a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa', 'other'], draft, baselines(list), list, 'native')
   for (const update of body.updates) {
     assert.equal(update.backend, 'model-router')
     // The allow-list is not part of this save: it is omitted, so the writer keeps it (or its absence) as stored.
@@ -46,33 +46,33 @@ test('the native part sends the drafted method and each target stored allow-list
     assert.deepEqual(update.slot_policy, slots(), 'slot cards on screen: the spare models are sent')
   }
   // Without slot cards on screen (a non-model method) the spare policy is omitted too.
-  const profilesMethod = a.buildNativeDelegationBatchBody(3, 'claire', ['claire', 'other'], { ...draft, backend: 'model-router-profiles' }, baselines(list), list, 'native')
+  const profilesMethod = a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa', 'other'], { ...draft, backend: 'model-router-profiles' }, baselines(list), list, 'native')
   for (const update of profilesMethod.updates) assert.deepEqual(Object.keys(update).sort(), ['allow_profile_access', 'backend', 'expected_digest', 'profile'])
-  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'claire', ['claire'], { ...draft, backend: 'default' }, baselines(list), list, 'native'), /맡기는 방식을 선택/)
-  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'claire', ['claire'], { ...draft, backend: 'default' }, baselines(list), list), /맡기는 방식을 선택/)
+  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa'], { ...draft, backend: 'default' }, baselines(list), list, 'native'), /맡기는 방식을 선택/)
+  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa'], { ...draft, backend: 'default' }, baselines(list), list), /맡기는 방식을 선택/)
 })
 
 test('the profiles part sends the drafted allow-list and each target stored method and spare models', () => {
-  const list = rows({ claire: 'model-router-profiles', other: 'model-router-auto' })
+  const list = rows({ caseqa: 'model-router-profiles', other: 'model-router-auto' })
   list[1].native_delegation.auto_slot_policy.design = { mode: 'custom', chain: [{ provider: 'own', model: 'own-spare' }] }
   const draft = a.copyNativeDelegationDraft(list[0].native_delegation)
   draft.backend = 'model-router'
   draft.slotPolicy.design = { mode: 'custom', chain: [{ provider: 'draft', model: 'draft-spare' }] }
-  draft.profile_routes = { profiles: [{ name: 'other', description: '' }, { name: 'claire', description: '' }], default: 'claire' }
+  draft.profile_routes = { profiles: [{ name: 'other', description: '' }, { name: 'caseqa', description: '' }], default: 'caseqa' }
   assert.equal(a.nativeDelegationDraftChanged({ ...a.copyNativeDelegationDraft(list[0].native_delegation), profile_routes: draft.profile_routes }, list[0].native_delegation, 'native'), false)
-  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'claire', ['claire', 'other'], draft, baselines(list), list, 'profiles'), /사용 허용에 체크/)
+  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa', 'other'], draft, baselines(list), list, 'profiles'), /사용 허용에 체크/)
   draft.allowProfileAccess = true
-  const body = a.buildNativeDelegationBatchBody(3, 'claire', ['claire', 'other'], draft, baselines(list), list, 'profiles')
-  const [claire, other] = body.updates
-  assert.equal(claire.backend, 'model-router-profiles')
+  const body = a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa', 'other'], draft, baselines(list), list, 'profiles')
+  const [caseqa, other] = body.updates
+  assert.equal(caseqa.backend, 'model-router-profiles')
   assert.equal(other.backend, 'model-router-auto')
   for (const update of body.updates) assert.deepEqual(Object.keys(update).sort(), ['allow_profile_access', 'backend', 'expected_digest', 'profile', 'profile_routes'])
   assert.equal(JSON.stringify(body).includes('draft-spare'), false)
-  assert.deepEqual(claire.profile_routes, { profiles: [{ name: 'other', description: 'stored by claire' }, { name: 'claire', description: '' }], default: 'claire' })
+  assert.deepEqual(caseqa.profile_routes, { profiles: [{ name: 'other', description: 'stored by caseqa' }, { name: 'caseqa', description: '' }], default: 'caseqa' })
   assert.equal(other.profile_routes.default, null, 'the automatic method keeps its stored hidden default')
   assert.ok(body.updates.every(update => update.allow_profile_access === true))
   // A snapshot remembers which part it saves.
-  const snapshot = { revision: 3, profile: 'claire', nativeTargets: ['claire', 'other'], nativeDraft: draft, nativeBaselines: baselines(list), nativePart: 'profiles' }
+  const snapshot = { revision: 3, profile: 'caseqa', nativeTargets: ['caseqa', 'other'], nativeDraft: draft, nativeBaselines: baselines(list), nativePart: 'profiles' }
   assert.equal(a.nativeDelegationSnapshotCurrent(snapshot, { revision: 3, profiles: list }), true)
   const legacyMethod = { ...snapshot, nativeDraft: { ...draft, backend: 'default' } }
   assert.equal(a.nativeDelegationSnapshotCurrent(legacyMethod, { revision: 3, profiles: list }), true, 'the profiles part ignores the drafted method')
@@ -81,24 +81,24 @@ test('the profiles part sends the drafted allow-list and each target stored meth
 })
 
 test('the profiles part refuses a source or target that is not stored on a profile method', () => {
-  const list = rows({ claire: 'model-router-profiles', other: 'model-router', legacy: 'default' })
+  const list = rows({ caseqa: 'model-router-profiles', other: 'model-router', legacy: 'default' })
   assert.equal(a.nativeProfileTargetReason(list[0]), '')
   assert.match(a.nativeProfileTargetReason(list[1]), /전문 프로필에 맡기는 방식이 아닙니다\(현재: 작업 종류에 맞는 슬롯 모델 사용\)/)
   assert.match(a.nativeProfileTargetReason(list[2]), /기본 위임 모델 사용 \(이전 방식\)/)
   const draft = a.copyNativeDelegationDraft(list[0].native_delegation)
-  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'claire', ['claire', 'legacy'], draft, baselines(list), list, 'profiles'), /legacy: 이 프로필은 전문 프로필에 맡기는 방식이 아닙니다/)
+  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa', 'legacy'], draft, baselines(list), list, 'profiles'), /legacy: 이 프로필은 전문 프로필에 맡기는 방식이 아닙니다/)
   const fromSlots = a.copyNativeDelegationDraft(list[1].native_delegation)
-  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'other', ['claire'], fromSlots, baselines(list), list, 'profiles'), /불러온 프로필은 전문 프로필에 맡기는 방식이 아닙니다/)
-  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'claire', ['claire'], draft, baselines(list), list, 'everything'), /저장 범위/)
+  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'other', ['caseqa'], fromSlots, baselines(list), list, 'profiles'), /불러온 프로필은 전문 프로필에 맡기는 방식이 아닙니다/)
+  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa'], draft, baselines(list), list, 'everything'), /저장 범위/)
 })
 
 test('a model copy refuses another profile stored on default or an unlisted method, by name', () => {
-  const list = rows({ claire: 'model-router', legacy: 'default', advanced: 'custom-advanced', plain: 'model-router-profiles' })
+  const list = rows({ caseqa: 'model-router', legacy: 'default', advanced: 'custom-advanced', plain: 'model-router-profiles' })
   const draft = a.copyNativeDelegationDraft(list[0].native_delegation)
-  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'claire', ['claire', 'legacy'], draft, baselines(list), list, 'native'), /legacy: 이 프로필은 ‘기본 위임 모델 사용 \(이전 방식\)’ 방식으로 저장되어 있어 그대로 둡니다/)
-  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'claire', ['advanced'], draft, baselines(list), list, 'native'), /advanced: .*별도 고급 설정/)
-  assert.deepEqual(a.buildNativeDelegationBatchBody(3, 'claire', ['claire', 'plain'], draft, baselines(list), list, 'native').updates.map(u => [u.profile, u.backend]),
-    [['claire', 'model-router'], ['plain', 'model-router']])
+  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa', 'legacy'], draft, baselines(list), list, 'native'), /legacy: 이 프로필은 ‘기본 위임 모델 사용 \(이전 방식\)’ 방식으로 저장되어 있어 그대로 둡니다/)
+  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'caseqa', ['advanced'], draft, baselines(list), list, 'native'), /advanced: .*별도 고급 설정/)
+  assert.deepEqual(a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa', 'plain'], draft, baselines(list), list, 'native').updates.map(u => [u.profile, u.backend]),
+    [['caseqa', 'model-router'], ['plain', 'model-router']])
   // The loaded profile itself may leave 'default' when its operator picks a plugin method.
   const fromLegacy = a.copyNativeDelegationDraft(list[1].native_delegation)
   fromLegacy.backend = 'model-router'
@@ -106,64 +106,64 @@ test('a model copy refuses another profile stored on default or an unlisted meth
 })
 
 test('a profile copy from an automatic source keeps each profile-only target stored default unless it left the list', () => {
-  const list = rows({ claire: 'model-router-auto', keeper: 'model-router-profiles' })
+  const list = rows({ caseqa: 'model-router-auto', keeper: 'model-router-profiles' })
   list[0].native_delegation.profile_routes = { profiles: [{ name: 'keeper', description: '' }], default: null }
-  list[1].native_delegation.profile_routes = { profiles: [{ name: 'keeper', description: 'own' }, { name: 'claire', description: '' }], default: 'claire' }
+  list[1].native_delegation.profile_routes = { profiles: [{ name: 'keeper', description: 'own' }, { name: 'caseqa', description: '' }], default: 'caseqa' }
   const draft = a.copyNativeDelegationDraft(list[0].native_delegation)
-  draft.profile_routes = { profiles: [{ name: 'keeper', description: '' }, { name: 'claire', description: '' }], default: null }
+  draft.profile_routes = { profiles: [{ name: 'keeper', description: '' }, { name: 'caseqa', description: '' }], default: null }
   draft.allowProfileAccess = true
-  const kept = a.buildNativeDelegationBatchBody(3, 'claire', ['claire', 'keeper'], draft, baselines(list), list, 'profiles').updates
-  assert.equal(kept[1].profile_routes.default, 'claire', 'the auto source never edits the default, so the target keeps its own')
+  const kept = a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa', 'keeper'], draft, baselines(list), list, 'profiles').updates
+  assert.equal(kept[1].profile_routes.default, 'caseqa', 'the auto source never edits the default, so the target keeps its own')
   draft.profile_routes = { profiles: [{ name: 'keeper', description: '' }], default: null }
-  const removed = a.buildNativeDelegationBatchBody(3, 'claire', ['keeper'], draft, baselines(list), list, 'profiles').updates
+  const removed = a.buildNativeDelegationBatchBody(3, 'caseqa', ['keeper'], draft, baselines(list), list, 'profiles').updates
   assert.equal(removed[0].profile_routes.default, null, 'a default that left the allow-list is cleared')
   // A profile-only source does edit the default, and a profile-only target takes it.
-  const profileSource = rows({ claire: 'model-router-profiles', keeper: 'model-router-profiles' })
-  profileSource[1].native_delegation.profile_routes = { profiles: [{ name: 'claire', description: '' }], default: 'claire' }
+  const profileSource = rows({ caseqa: 'model-router-profiles', keeper: 'model-router-profiles' })
+  profileSource[1].native_delegation.profile_routes = { profiles: [{ name: 'caseqa', description: '' }], default: 'caseqa' }
   const edited = a.copyNativeDelegationDraft(profileSource[0].native_delegation)
-  edited.profile_routes = { profiles: [{ name: 'claire', description: '' }], default: null }
-  assert.equal(a.buildNativeDelegationBatchBody(3, 'claire', ['keeper'], edited, baselines(profileSource), profileSource, 'profiles').updates[0].profile_routes.default, null)
+  edited.profile_routes = { profiles: [{ name: 'caseqa', description: '' }], default: null }
+  assert.equal(a.buildNativeDelegationBatchBody(3, 'caseqa', ['keeper'], edited, baselines(profileSource), profileSource, 'profiles').updates[0].profile_routes.default, null)
 })
 
 test('the method save does not validate an allow-list it does not send, so a deleted specialist is no dead end', () => {
-  const list = rows({ claire: 'model-router' })
+  const list = rows({ caseqa: 'model-router' })
   list[0].native_delegation.profile_routes = { profiles: [{ name: 'ghost', description: 'deleted' }], default: 'ghost' }
   const draft = a.copyNativeDelegationDraft(list[0].native_delegation)
   draft.backend = 'model-router-profiles'
-  const update = a.buildNativeDelegationBatchBody(3, 'claire', ['claire'], draft, baselines(list), list, 'native').updates[0]
+  const update = a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa'], draft, baselines(list), list, 'native').updates[0]
   assert.equal(update.backend, 'model-router-profiles')
   assert.equal(Object.hasOwn(update, 'profile_routes'), false)
   // The profile save still refuses to send a name that no longer exists.
   list[0].native_delegation.backend = 'model-router-profiles'
   const routes = a.copyNativeDelegationDraft(list[0].native_delegation)
-  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'claire', ['claire'], routes, baselines(list), list, 'profiles'), /허용할 프로필이 있는지/)
+  assert.throws(() => a.buildNativeDelegationBatchBody(3, 'caseqa', ['caseqa'], routes, baselines(list), list, 'profiles'), /허용할 프로필이 있는지/)
 })
 
 test('save coverage is computed field by field from the bodies actually sent to every target', () => {
   const slotsA = { design: { follow: 'main', custom: null } }
   const spare = { design: { mode: 'custom', chain: [{ provider: 's', model: 'm' }] } }
-  const view = { profile: 'claire', models: { main: 'm1' }, routing: { enabled: true, slots: slotsA }, slots: slotsA, reenable: [],
+  const view = { profile: 'caseqa', models: { main: 'm1' }, routing: { enabled: true, slots: slotsA }, slots: slotsA, reenable: [],
     nativeFallback: { enabled: true, chain: [] },
     native: { backend: 'model-router', slotPolicy: spare, autoSlotPolicy: null, descriptionEdits: {},
       profile_routes: { profiles: [{ name: 'other', description: 'd' }], default: 'other' } } }
   const has = (sent, key) => a.submittedEditCoverage(view, sent).has(key)
   // Store saves: models only in the models scope with targets; slots only when the body carries them.
-  const models = { operation: '/preview', body: { save_scope: 'models', profile: 'claire', models: { main: 'm1' }, model_targets: ['claire'], routing: { enabled: true, slots: slotsA }, routing_profiles: [] } }
+  const models = { operation: '/preview', body: { save_scope: 'models', profile: 'caseqa', models: { main: 'm1' }, model_targets: ['caseqa'], routing: { enabled: true, slots: slotsA }, routing_profiles: [] } }
   assert.equal(has([models], 'models'), true)
   assert.equal(has([models], 'routing.slots'), false, 'a models-scope body never writes slots')
   assert.equal(has([{ ...models, body: { ...models.body, model_targets: [] } }], 'models'), false)
-  const routing = { operation: '/preview', body: { save_scope: 'routing', profile: 'claire', models: {}, model_targets: [], routing: { enabled: true, slots: slotsA }, routing_targets: ['claire'], routing_profiles: [] } }
+  const routing = { operation: '/preview', body: { save_scope: 'routing', profile: 'caseqa', models: {}, model_targets: [], routing: { enabled: true, slots: slotsA }, routing_targets: ['caseqa'], routing_profiles: [] } }
   assert.equal(has([routing], 'routing.slots'), true)
   assert.equal(has([{ ...routing, body: { ...routing.body, routing: { enabled: true } } }], 'routing.slots'), false)
   // Native method save: the spare models count only when every update carries the drafted ones.
   const native = updates => ({ operation: '/delegation-preview', part: 'native', body: { updates } })
-  assert.equal(has([native([{ profile: 'claire', backend: 'model-router' }])], 'native.backend'), true)
-  assert.equal(has([native([{ profile: 'claire', backend: 'model-router' }])], 'native.slotPolicy'), false)
-  assert.equal(has([native([{ profile: 'claire', backend: 'model-router', slot_policy: spare }, { profile: 'x', backend: 'model-router', slot_policy: spare }])], 'native.slotPolicy'), true)
+  assert.equal(has([native([{ profile: 'caseqa', backend: 'model-router' }])], 'native.backend'), true)
+  assert.equal(has([native([{ profile: 'caseqa', backend: 'model-router' }])], 'native.slotPolicy'), false)
+  assert.equal(has([native([{ profile: 'caseqa', backend: 'model-router', slot_policy: spare }, { profile: 'x', backend: 'model-router', slot_policy: spare }])], 'native.slotPolicy'), true)
   // A custom slot turned off is sent as an explicit OFF entry, not as a missing key.
   const customView = { ...view, native: { ...view.native, customSlotPolicy: {}, autoCustomSlotPolicy: {}, editedSpares: ['custom:qa'] } }
   const hasCustom = (sent, key) => a.submittedEditCoverage(customView, sent).has(key)
-  const offBody = { operation: '/delegation-preview', part: 'native', body: { partial_save_schema: 1, updates: [{ profile: 'claire', custom_slot_policy_patch: { 'custom:qa': { mode: 'off', chain: [] } } }] } }
+  const offBody = { operation: '/delegation-preview', part: 'native', body: { partial_save_schema: 1, updates: [{ profile: 'caseqa', custom_slot_policy_patch: { 'custom:qa': { mode: 'off', chain: [] } } }] } }
   assert.equal(hasCustom([offBody], 'native.customSlotPolicy'), true, 'an explicit OFF covers a deleted custom entry')
   assert.equal(has([native([])], 'native.backend'), false, 'nothing sent covers nothing')
   // Profile save: the default counts when the loaded profile or every target received it.
@@ -171,28 +171,28 @@ test('save coverage is computed field by field from the bodies actually sent to 
   const profilesBody = updates => ({ operation: '/delegation-preview', part: 'profiles', body: { updates } })
   assert.equal(has([profilesBody([routes('x', null)])], 'profiles.default'), false)
   assert.equal(has([profilesBody([routes('x', null)])], 'profiles.list'), true)
-  assert.equal(has([profilesBody([routes('x', null), routes('claire', 'other')])], 'profiles.default'), true)
+  assert.equal(has([profilesBody([routes('x', null), routes('caseqa', 'other')])], 'profiles.default'), true)
   assert.equal(has([profilesBody([routes('x', 'other')])], 'profiles.default'), true)
-  assert.equal(has([profilesBody([{ profile: 'claire', profile_routes: { profiles: [{ name: 'other', description: 'old' }], default: 'other' } }])], 'profiles.list'), false,
+  assert.equal(has([profilesBody([{ profile: 'caseqa', profile_routes: { profiles: [{ name: 'other', description: 'old' }], default: 'other' } }])], 'profiles.list'), false,
     'the loaded profile must receive the drafted description')
   // The part decides: a native body never covers the profile edits, and the reverse.
-  assert.equal(has([native([routes('claire', 'other')])], 'profiles.list'), false)
-  assert.equal(has([profilesBody([{ profile: 'claire', backend: 'model-router', ...routes('claire', 'other') }])], 'native.backend'), false)
+  assert.equal(has([native([routes('caseqa', 'other')])], 'profiles.list'), false)
+  assert.equal(has([profilesBody([{ profile: 'caseqa', backend: 'model-router', ...routes('caseqa', 'other') }])], 'native.backend'), false)
   // A re-enable tick is saved only by a request naming it in reenable_profiles, never by membership alone.
   const reView = { ...view, reenable: ['other'] }
-  const routed = body => a.submittedEditCoverage(reView, [{ operation: '/preview', body: { save_scope: 'routing', profile: 'claire', routing: {}, routing_targets: [], routing_profiles: ['claire', 'other'], ...body } }]).has('reenable')
+  const routed = body => a.submittedEditCoverage(reView, [{ operation: '/preview', body: { save_scope: 'routing', profile: 'caseqa', routing: {}, routing_targets: [], routing_profiles: ['caseqa', 'other'], ...body } }]).has('reenable')
   assert.equal(routed({}), false)
   assert.equal(routed({ reenable_profiles: ['other'] }), true)
   // Conversation fallback: every update carries the drafted chain.
-  assert.equal(has([{ operation: '/fallback-preview', body: { updates: [{ profile: 'claire', native_fallback: { enabled: true, chain: [] } }] } }], 'fallback:native'), true)
-  assert.equal(has([{ operation: '/fallback-preview', body: { updates: [{ profile: 'claire', native_fallback: { enabled: false, chain: [] } }] } }], 'fallback:native'), false)
+  assert.equal(has([{ operation: '/fallback-preview', body: { updates: [{ profile: 'caseqa', native_fallback: { enabled: true, chain: [] } }] } }], 'fallback:native'), true)
+  assert.equal(has([{ operation: '/fallback-preview', body: { updates: [{ profile: 'caseqa', native_fallback: { enabled: false, chain: [] } }] } }], 'fallback:native'), false)
   // Since v0.12.1 the page sends them in the model section's combined store plan (no save_scope); the
   // same plan also covers the section's pending copy of them.
-  const combined = updates => ({ operation: '/preview', body: { profile: 'claire', models: { main: 'm1' }, model_targets: [], routing: { enabled: true }, routing_targets: [], routing_profiles: [], fallback_updates: updates } })
+  const combined = updates => ({ operation: '/preview', body: { profile: 'caseqa', models: { main: 'm1' }, model_targets: [], routing: { enabled: true }, routing_targets: [], routing_profiles: [], fallback_updates: updates } })
   const drafted = { enabled: true, chain: [] }
   for (const key of ['fallback:native', 'copy.fallback']) {
-    assert.equal(has([combined([{ profile: 'claire', native_fallback: drafted }, { profile: 'other', native_fallback: drafted }])], key), true, key)
-    assert.equal(has([combined([{ profile: 'claire', native_fallback: drafted }, { profile: 'other', native_fallback: { enabled: false, chain: [] } }])], key), false, `${key}: one target got another value`)
+    assert.equal(has([combined([{ profile: 'caseqa', native_fallback: drafted }, { profile: 'other', native_fallback: drafted }])], key), true, key)
+    assert.equal(has([combined([{ profile: 'caseqa', native_fallback: drafted }, { profile: 'other', native_fallback: { enabled: false, chain: [] } }])], key), false, `${key}: one target got another value`)
     assert.equal(has([combined([])], key), false, `${key}: nothing sent covers nothing`)
     assert.equal(has([models], key), false, `${key}: a models-scope body never carries them`)
   }

@@ -9,13 +9,13 @@ function api() {
   const code = source.replace(/import\s*\{[\s\S]*?\}\s*from\s*['"][^'"]+['"]\s*;?/g, '').replace(/^import \* as DesktopSDK from '@hermes\/plugin-sdk'\s*$/m, '').replace(/export default /g, 'const pluginDefinition = ').replace(/^export\s+/gm, '')
   return new Function(...Object.keys(imports), code + '\nreturn {createExecutionFence,profileJobFence,normalizeProfileJobs,profileJobExecutionRow,profileJobsRequest,readProfileJobs,readExecutionSnapshot,nativeJobViewSupported,openProfileJobNative}')( ...Object.values(imports))
 }
-const scope = () => ({ connectionId: 'local-source', profile: 'claire', sessionId: 'parent' })
-const route = () => ({ mode: 'local', connectionId: 'local-source', profile: 'claire', targetProfile: 'claire' })
-const job = () => ({ id: 'job-fixture', origin_profile: 'claire', parent_session_id: 'parent', target_profile: 'wallace', execution_mode: 'gateway', status: 'running',
+const scope = () => ({ connectionId: 'local-source', profile: 'caseqa', sessionId: 'parent' })
+const route = () => ({ mode: 'local', connectionId: 'local-source', profile: 'caseqa', targetProfile: 'caseqa' })
+const job = () => ({ id: 'job-fixture', origin_profile: 'caseqa', parent_session_id: 'parent', target_profile: 'worklab', execution_mode: 'gateway', status: 'running',
   target_session_id: 'target-session', admission_id: 'admission-fixture', execution_generation: 4, result_available: false, completion_delivery: 'explicit_result', pending_request: null })
-const listing = () => ({ schema: 1, origin_profile: 'claire', parent_session_id: 'parent', completion_delivery: 'explicit_result', jobs: [job()] })
-const describe = () => ({ schema: 1, origin_profile: 'claire', revision: 'a'.repeat(64), supported: true, policy: { schema: 1, enabled: false, targets: [] },
-  targets: [{ profile: 'wallace', cwd: 'C:/fixture-work', available: true }], completion_delivery: 'explicit_result' })
+const listing = () => ({ schema: 1, origin_profile: 'caseqa', parent_session_id: 'parent', completion_delivery: 'explicit_result', jobs: [job()] })
+const describe = () => ({ schema: 1, origin_profile: 'caseqa', revision: 'a'.repeat(64), supported: true, policy: { schema: 1, enabled: false, targets: [] },
+  targets: [{ profile: 'worklab', cwd: 'C:/fixture-work', available: true }], completion_delivery: 'explicit_result' })
 function storage() { let value; return { get(_key, fallback) { return value === undefined ? fallback : structuredClone(value) }, set(_key, next) { value = structuredClone(next) }, peek() { return value } } }
 function transport(reply = describe()) { const calls = []; return { calls, profileRoutes: async () => [route()], requestProfile: async (descriptor, method, params) => { calls.push({ descriptor, method, params }); return structuredClone(reply) } } }
 
@@ -28,11 +28,11 @@ test('epoch fence ignores equivalent owner objects but rejects ABA and gateway r
   const last = fence.capture(); fence.dispose(); assert.equal(fence.current(last), false); fence.activate(); assert.equal(fence.current(last), false)
 })
 test('unknown write fences persist by exact source/job and corruption is fail-closed', () => {
-  const a = api(), store = storage(), sourceKey = '["local-source","claire"]'
+  const a = api(), store = storage(), sourceKey = '["local-source","caseqa"]'
   assert.equal(a.profileJobFence(store, sourceKey), null)
   a.profileJobFence(store, sourceKey, { blocked: true, before_revision: 'a'.repeat(64) })
   assert.equal(api().profileJobFence(store, sourceKey).blocked, true)
-  assert.equal(a.profileJobFence(store, '["other-source","claire"]'), null)
+  assert.equal(a.profileJobFence(store, '["other-source","caseqa"]'), null)
   a.profileJobFence(store, sourceKey, null); assert.equal(a.profileJobFence(store, sourceKey), null)
   assert.equal(a.profileJobFence(null, sourceKey).unavailable, true)
   assert.equal(a.profileJobFence({ get: () => ({ schema: 1, entries: [] }), set() {} }, sourceKey).blocked, true)
@@ -46,42 +46,42 @@ test('long literal scope ids are supported without normalization or prototype ke
 test('full jobs project only bounded visible metadata and keep pending outcome unknown', () => {
   const a = api(), data = listing()
   data.jobs[0] = { ...job(), status: 'unknown', prompt: 'PRIVATE_PROMPT', messages: ['PRIVATE_MESSAGES'], result: { text: 'PRIVATE_RESULT' } }
-  const jobs = a.normalizeProfileJobs(data, 'claire', 'parent')
+  const jobs = a.normalizeProfileJobs(data, 'caseqa', 'parent')
   assert.equal(jobs.length, 1); assert.equal(jobs[0].status, 'unknown'); assert.equal(jobs[0].completion_delivery, 'explicit_result')
   assert.doesNotMatch(JSON.stringify(jobs), /PRIVATE/)
-  const row = a.profileJobExecutionRow(jobs[0]); assert.equal(row.execution_mode, 'gateway'); assert.equal(row.requested.profile, 'wallace'); assert.equal(row.observed.evidence, 'unknown')
+  const row = a.profileJobExecutionRow(jobs[0]); assert.equal(row.execution_mode, 'gateway'); assert.equal(row.requested.profile, 'worklab'); assert.equal(row.observed.evidence, 'unknown')
 })
 test('foreign origin/parent, malformed rows and duplicate jobs cannot inflate the roster', () => {
   const a = api(), data = listing()
-  assert.equal(a.normalizeProfileJobs(data, 'wallace', 'parent'), null)
-  assert.equal(a.normalizeProfileJobs(data, 'claire', 'another-parent'), null)
+  assert.equal(a.normalizeProfileJobs(data, 'worklab', 'parent'), null)
+  assert.equal(a.normalizeProfileJobs(data, 'caseqa', 'another-parent'), null)
   data.jobs.push(job(), { ...job(), id: 'bad\njob' }, { ...job(), id: 'invalid-kind', execution_mode: 'native' }, { ...job(), id: 'foreign', origin_profile: 'other' })
-  assert.equal(a.normalizeProfileJobs(data, 'claire', 'parent').length, 1)
+  assert.equal(a.normalizeProfileJobs(data, 'caseqa', 'parent').length, 1)
 })
 test('approval projection retains only one-time choices and exact prompt/generation', () => {
   const a = api(), data = listing()
   data.jobs[0].pending_request = { kind: 'approval', prompt_id: 'request-fixture', execution_generation: 4, text: 'Fixture approval', choices: ['once', 'always', 'session', 'deny'] }
-  const [j] = a.normalizeProfileJobs(data, 'claire', 'parent')
+  const [j] = a.normalizeProfileJobs(data, 'caseqa', 'parent')
   assert.deepEqual(j.pending_request.choices, ['once', 'deny'])
-  data.jobs[0].pending_request.execution_generation = '4'; assert.equal(a.normalizeProfileJobs(data, 'claire', 'parent')[0].pending_request, null)
+  data.jobs[0].pending_request.execution_generation = '4'; assert.equal(a.normalizeProfileJobs(data, 'caseqa', 'parent')[0].pending_request, null)
 })
 test('even an acknowledged configuration cannot enter generic plugin RPC', async () => {
   const a = api(), host = transport()
-  await assert.rejects(a.profileJobsRequest(host, scope(), 'configure', { expected_revision: 'a'.repeat(64), enabled: true, targets: ['wallace'], acknowledge_scope: true }), /invalid_request/)
+  await assert.rejects(a.profileJobsRequest(host, scope(), 'configure', { expected_revision: 'a'.repeat(64), enabled: true, targets: ['worklab'], acknowledge_scope: true }), /invalid_request/)
   assert.equal(host.calls.length, 0)
 })
 test('arbitrary RPCs, supplied parents, paths, credentials and grant-less saves fail before dispatch', async () => {
   const a = api(), host = transport()
-  for (const [operation, payload] of [['session.create', {}], ['configure', { expected_revision: 'a'.repeat(64), enabled: true, targets: ['wallace'], acknowledge_scope: false }],
+  for (const [operation, payload] of [['session.create', {}], ['configure', { expected_revision: 'a'.repeat(64), enabled: true, targets: ['worklab'], acknowledge_scope: false }],
     ['describe', { session_id: 'other' }], ['describe', { home: '/private' }], ['control', { job_id: 'j', operation: 'prompt.submit' }],
     ['configure', { expected_revision: 'a'.repeat(64), enabled: true, targets: ['../other'], acknowledge_scope: true }],
-    ['configure', { expected_revision: 'a'.repeat(64), enabled: true, targets: ['wallace', 'wallace'], acknowledge_scope: true }]]) {
+    ['configure', { expected_revision: 'a'.repeat(64), enabled: true, targets: ['worklab', 'worklab'], acknowledge_scope: true }]]) {
     await assert.rejects(a.profileJobsRequest(host, scope(), operation, payload), /invalid/)
   }
   assert.equal(host.calls.length, 0)
 })
 test('control requests have strict per-operation fields and never accept permanent approval', async () => {
-  const a = api(), host = transport({ schema: 1, origin_profile: 'claire', job: { ...job(), id: 'j' } })
+  const a = api(), host = transport({ schema: 1, origin_profile: 'caseqa', job: { ...job(), id: 'j' } })
   for (const payload of [{ job_id: 'j', operation: 'stop', text: 'a prompt' }, { job_id: 'j', operation: 'steer', text: ' ' },
     { job_id: 'j', operation: 'approve', prompt_id: 'p', choice: 'always' }, { job_id: 'j', operation: 'clarify', prompt_id: 'p', answer: 5 },
     { job_id: 'j', operation: 'steer', text: 'instruction', execution_generation: 44 }]) await assert.rejects(a.profileJobsRequest(host, scope(), 'control', payload), /invalid/)
@@ -102,7 +102,7 @@ test('post-dispatch errors and owner mismatch are unknown and never expose raw d
   host.requestProfile = async () => { throw Error('RAW_CREDENTIAL_OR_DIAGNOSTIC') }
   const error = await a.profileJobsRequest(host, scope(), 'describe').catch(e => e)
   assert.equal(error.sent, true); assert.doesNotMatch(error.message, /RAW_CREDENTIAL/)
-  host.requestProfile = async () => ({ ...describe(), origin_profile: 'wallace' })
+  host.requestProfile = async () => ({ ...describe(), origin_profile: 'worklab' })
   await assert.rejects(a.profileJobsRequest(host, scope(), 'describe'), /owner_mismatch/)
 })
 test('policy reads do not grant access or contact targets and preserve a saved OFF', async () => {
@@ -113,16 +113,16 @@ test('policy reads do not grant access or contact targets and preserve a saved O
   assert.equal(data.completion_delivery, 'explicit_result')
 })
 test('authenticated known refusal clears uncertainty only for the exact responding owner', async () => {
-  const a = api(), refused = { schema: 1, origin_profile: 'claire', status: 'refused', no_effect: true, error: 'invalid_or_denied' }
+  const a = api(), refused = { schema: 1, origin_profile: 'caseqa', status: 'refused', no_effect: true, error: 'invalid_or_denied' }
   const known = await a.profileJobsRequest(transport(refused), scope(), 'describe').catch(e => e)
   assert.equal(known.sent, false); assert.equal(known.noEffect, true)
-  const foreign = await a.profileJobsRequest(transport({ ...refused, origin_profile: 'wallace' }), scope(), 'describe').catch(e => e)
+  const foreign = await a.profileJobsRequest(transport({ ...refused, origin_profile: 'worklab' }), scope(), 'describe').catch(e => e)
   assert.equal(foreign.sent, true); assert.notEqual(foreign.noEffect, true)
   const unknown = await a.profileJobsRequest(transport({ ...refused, status: 'unknown', no_effect: false }), scope(), 'describe').catch(e => e)
   assert.equal(unknown.sent, true)
 })
 test('a different job ACK cannot clear an exact job control fence', async () => {
-  const a = api(), host = transport({ schema: 1, origin_profile: 'claire', job: job() })
+  const a = api(), host = transport({ schema: 1, origin_profile: 'caseqa', job: job() })
   const error = await a.profileJobsRequest(host, scope(), 'control', { job_id: 'another-job', operation: 'stop' }).catch(e => e)
   assert.equal(error.sent, true); assert.match(error.message, /job_mismatch/)
 })
@@ -139,12 +139,12 @@ test('missing host authority is a read-only capability, never an implied grant',
 test('malformed policy/inventory is unavailable instead of silently repaired', async () => {
   const a = api()
   const samples = [{ ...describe(), policy: { schema: 1, enabled: 'true', targets: [] } }, { ...describe(), revision: 'bad' },
-    { ...describe(), targets: [{ profile: 'wallace', cwd: null, available: true }] }, { ...describe(), targets: [describe().targets[0], describe().targets[0]] }]
+    { ...describe(), targets: [{ profile: 'worklab', cwd: null, available: true }] }, { ...describe(), targets: [describe().targets[0], describe().targets[0]] }]
   for (const sample of samples) await assert.rejects(a.readProfileJobs(transport(sample), scope()), /unavailable/)
 })
 test('common snapshot merges full and native without inventing native handles or hidden text', async () => {
   const a = api(), host = transport()
-  host.requestProfile = async (_route, method) => method.endsWith('profile_jobs.list') ? listing() : method === 'subagent.list' ? { subagents: [] } : { schema: 1, origin_profile: 'claire', supported: true, rows: [] }
+  host.requestProfile = async (_route, method) => method.endsWith('profile_jobs.list') ? listing() : method === 'subagent.list' ? { subagents: [] } : { schema: 1, origin_profile: 'caseqa', supported: true, rows: [] }
   const data = await a.readExecutionSnapshot(host, scope())
   assert.equal(data.rows.length, 1); assert.equal(data.rows[0].execution_mode, 'gateway'); assert.equal(data.full_jobs[0].id, 'job-fixture')
   assert.equal(data.rows[0].subagent_id, undefined); assert.equal(data.rows[0].delegation_id, undefined)
@@ -152,11 +152,11 @@ test('common snapshot merges full and native without inventing native handles or
 
 function nativeFixture(onStep = () => {}) {
   const selected = { ...job(), target_profile_id: 'native-worker', target_instance_id: 'native-instance', target_authority_epoch: 7, target_cwd: 'C:/fixture-work' }
-  const destination = { ...route(), profile: 'writer-alias', targetProfile: 'wallace' }
+  const destination = { ...route(), profile: 'writer-alias', targetProfile: 'worklab' }
   const state = { current: true, calls: [], jobs: [selected], routes: [route(), destination,
     { ...destination, connectionId: 'different-connection' }],
     runtime: { profile_id: 'native-worker', instance_id: 'native-instance', authority_epoch: 7 },
-    info: { desktop_protocol: 'hermes-gateway-v1', profile_id: 'native-worker', profile_name: 'wallace', source: 'tool', cwd: 'C:/fixture-work',
+    info: { desktop_protocol: 'hermes-gateway-v1', profile_id: 'native-worker', profile_name: 'worklab', source: 'tool', cwd: 'C:/fixture-work',
       client: { name: 'model-router-profile-job' }, system_prompt: 'PRIVATE_INVENTORY_NOT_PROJECTED' } }
   const step = (kind, value = {}) => { state.calls.push({ kind, ...value }); onStep(kind, state) }
   const transport = {

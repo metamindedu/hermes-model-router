@@ -1014,7 +1014,9 @@ def _initial_observation(service, profile, readiness=None):
         elif source_auto_code is None:
             action, reason = 'manual', 'source_automatic_routing_unavailable'
         elif ready.get('state') == 'missing':
-            action, reason = ('install', 'package_missing') if source_revision else ('manual', 'installed_source_unverified')
+            # This release cannot be admitted by the automatic installer. Never
+            # preselect an impossible install alongside usable installed profiles.
+            action, reason = 'manual', 'package_missing' if source_revision else 'installed_source_unverified'
         elif ready.get('version') != source_ready.get('version') or not source_ready.get('version'):
             action, reason = 'manual', 'different_package_version'
         elif not source_revision or installed_revision != source_revision:

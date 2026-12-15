@@ -34,15 +34,20 @@ def test_actual_template_and_fresh_profile_have_no_saved_backend(tmp_path, mode)
         seed_config_file(root/'config.yaml', template)
         raw = read_user_config_raw(root/'config.yaml')
         assert isinstance(raw, dict)
-        assert 'backend' not in (raw.get('delegation') or {})
+        def assert_unset(config):
+            # Some native templates leave an empty YAML section (null),
+            # distinct from a mapping with an explicitly saved backend: null.
+            section = config.get('delegation')
+            assert section is None or (isinstance(section, dict) and 'backend' not in section)
+        assert_unset(raw)
         raw['model'] = {'provider': 'openai-codex', 'default': 'offline-fixture'}
         save_config(raw)
         default = read_user_config_raw(root/'config.yaml')
-        assert 'backend' not in default.get('delegation', {})
+        assert_unset(default)
         profile = create_profile('fresh-seeded', no_alias=True, no_skills=True)
         assert profile.resolve().parent == (root/'profiles').resolve()
         named = read_user_config_raw(profile/'config.yaml')
-        assert 'backend' not in named.get('delegation', {})
+        assert_unset(named)
         assert named['model']['default'] == 'offline-fixture'
         for path in (root, profile):
             snap = effective_config.read_key_scoped(path, ns.KEYS)

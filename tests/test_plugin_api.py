@@ -68,7 +68,7 @@ def plugin(monkeypatch):
     load(package.__name__ + ".prompt_policy", ROOT / "model_router/prompt_policy.py")
     state = {"enabled": True, "started": 0, "bound": []}
     class Service:
-        def active_profile(self): return "claire"
+        def active_profile(self): return "caseqa"
         def routing_config(self, profile): return {"enabled": state["enabled"], "revision": 1}
         def routing_enabled(self, profile):
             if state.get('enabled_error'):
@@ -87,7 +87,7 @@ def plugin(monkeypatch):
     # The real cli_reply is tested in test_slots.py; this stand-in shows the handler printed through it.
     sys.modules[package.__name__ + ".service"].cli_reply = lambda result: "MODEL_ROUTER_JSON:" + json.dumps({**result, "via_cli_reply": True}, ensure_ascii=False, separators=(",", ":"))
     constants = ModuleType("hermes_constants")
-    constants.get_hermes_home = lambda: Path("C:/fake/profiles/claire")
+    constants.get_hermes_home = lambda: Path("C:/fake/profiles/caseqa")
     constants.set_hermes_home_override = lambda home: state["bound"].append(str(home)) or "token"
     constants.reset_hermes_home_override = lambda token: state["bound"].append(token)
     monkeypatch.setitem(sys.modules, "hermes_constants", constants)
@@ -127,7 +127,7 @@ def test_disabled_profile_keeps_config_reads_and_provider_registration(plugin):
     state['enabled'] = False
     mod.register(ctx)
     assert skills == [] and len(tools) == 1 and tools[0]['check_fn']()
-    assert state['provider_homes'] == [str(Path('C:/fake/profiles/claire'))]
+    assert state['provider_homes'] == [str(Path('C:/fake/profiles/caseqa'))]
     assert state['roster_homes'] == state['profile_job_homes'] == state['provider_homes'] == state['advise_homes']
     assert json.loads(tools[0]['handler']({'action': 'config'}))['enabled'] is False
     # The advisor tool follows the profile's routing switch at check time, not at registration.
@@ -184,7 +184,7 @@ def test_backend_fallback_preview_uses_separate_service_method(api):
     _, service, client = api
     captured = []
     service.fallback_preview = lambda body: captured.append(body) or {'plan_id': 'f' * 32}
-    body = {'expected_revision': 4, 'updates': [{'profile': 'claire', 'native_fallback': {'enabled': False, 'chain': []}}], 'confirmations': []}
+    body = {'expected_revision': 4, 'updates': [{'profile': 'caseqa', 'native_fallback': {'enabled': False, 'chain': []}}], 'confirmations': []}
     assert client.post('/fallback-preview', json=body).json()['plan_id'] == 'f' * 32
     assert captured == [body]
 
@@ -192,7 +192,7 @@ def test_backend_fallback_preview_uses_separate_service_method(api):
 def test_native_fallback_command_is_scoped_and_framed(plugin, capsys):
     mod, ctx, state, _, _ = plugin
     mod.register(ctx)
-    body = {'expected_revision': 4, 'updates': [{'profile': 'claire', 'native_fallback': {'enabled': False, 'chain': []}}], 'confirmations': []}
+    body = {'expected_revision': 4, 'updates': [{'profile': 'caseqa', 'native_fallback': {'enabled': False, 'chain': []}}], 'confirmations': []}
     handler = state['cli'][3]
     assert handler(SimpleNamespace(operation='fallback-preview', body=json.dumps(body))) == 0
     output = capsys.readouterr().out
@@ -215,7 +215,7 @@ def test_fast_registration_is_independent_of_routing_opt_in(plugin):
     mod, ctx, state, tools, _ = plugin
     state['enabled'] = False
     mod.register(ctx)
-    assert state['fast_homes'] == [str(Path('C:/fake/profiles/claire'))]
+    assert state['fast_homes'] == [str(Path('C:/fake/profiles/caseqa'))]
     assert len(tools) == 1 and tools[0]["check_fn"]()
 
 
@@ -280,7 +280,7 @@ def test_disabled_profile_registers_an_inactive_section(plugin):
     sections = _prompt_sections(state)
     content, _ = sections['model-router.routing-policy']
     assert content({'platform': 'desktop'}) == ''
-    assert sections['model-router.routing-policy.custom-slots'][0]({'platform': 'desktop', 'profile_name': 'claire'}) == ''
+    assert sections['model-router.routing-policy.custom-slots'][0]({'platform': 'desktop', 'profile_name': 'caseqa'}) == ''
 
 
 def test_custom_prompt_callback_scopes_profile_and_reads_only_at_render(plugin):
@@ -289,13 +289,13 @@ def test_custom_prompt_callback_scopes_profile_and_reads_only_at_render(plugin):
     content, kwargs = _prompt_sections(state)['model-router.routing-policy.custom-slots']
     assert kwargs == {'position': 'after_memory', 'max_chars': 4000}
     assert 'prompt_reads' not in state
-    assert content({'platform': 'subagent', 'profile_name': 'claire'}) == ''
+    assert content({'platform': 'subagent', 'profile_name': 'caseqa'}) == ''
     assert 'prompt_reads' not in state
     state['saved_slots'] = [{'id': 'custom:fixture', 'label': 'Fixture', 'description': 'Read-only fixture appraisal'}]
     assert content({'platform': 'desktop', 'profile_name': 'other'}) == ''
-    text = content({'platform': 'desktop', 'profile_name': 'claire'})
+    text = content({'platform': 'desktop', 'profile_name': 'caseqa'})
     assert 'custom:fixture' in text and 'Read-only fixture appraisal' in text
-    assert state['prompt_reads'] == ['other', 'claire']
+    assert state['prompt_reads'] == ['other', 'caseqa']
     assert state['bound'][-1] == 'token'
 
 

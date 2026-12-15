@@ -79,7 +79,7 @@ def test_consent_binds_exact_scope_and_validation():
     chain = [{'provider': 'p', 'model': 'm'}]
     consent = nd.make_slot_continuation_consent('default', 'design', chain)
     assert consent == nd.make_slot_continuation_consent('default', 'design', chain)
-    assert consent != nd.make_slot_continuation_consent('claire', 'design', chain)
+    assert consent != nd.make_slot_continuation_consent('caseqa', 'design', chain)
     assert consent != nd.make_slot_continuation_consent('default', 'verify-complex', chain)
     assert consent != nd.make_slot_continuation_consent('default', 'design', [{'provider': 'p', 'model': 'm2'}])
     assert consent != nd.make_slot_continuation_consent('default', 'design', chain, backend='model-router-auto')
@@ -102,16 +102,16 @@ def test_routes_refuse_without_binding_invalid_and_disabled(env, monkeypatch):
 def test_profile_allowlist_exact_inventory_and_default(env, monkeypatch):
     home, service = env
     monkeypatch.setattr('model_router.native_watchdog.verify_routed_binding', lambda *args: True)
-    directory = home / 'profiles' / 'claire'
+    directory = home / 'profiles' / 'caseqa'
     directory.mkdir(parents=True)
     (directory / 'config.yaml').write_text('{}')
     provider = nd.ModelRouterProfilesProvider(home, lambda: service)
-    settings = {'schema': 1, 'profiles': [{'name': 'claire', 'description': 'private description'}], 'default': 'claire'}
+    settings = {'schema': 1, 'profiles': [{'name': 'caseqa', 'description': 'private description'}], 'default': 'caseqa'}
     config = {'backends': {'model-router-profiles': settings}}
-    assert provider.task_parameters(config)['profile']['enum'] == ['claire']
-    assert provider.route_task({}, config) == {'profile': 'claire', 'label': 'claire'}
+    assert provider.task_parameters(config)['profile']['enum'] == ['caseqa']
+    assert provider.route_task({}, config) == {'profile': 'caseqa', 'label': 'caseqa'}
     assert provider.route_task({}, {}) == {}
-    with pytest.raises(DelegationRouteError): provider.route_task({'profile': ' claire'}, config)
+    with pytest.raises(DelegationRouteError): provider.route_task({'profile': ' caseqa'}, config)
     (directory / 'config.yaml').unlink()
     with pytest.raises(DelegationRouteError): provider.route_task({}, config)
     assert 'private description' in json.dumps(provider.task_parameters(config))
@@ -121,12 +121,12 @@ def test_same_named_profile_in_foreign_native_root_is_refused(env, monkeypatch):
     home, service = env
     monkeypatch.setattr('model_router.native_watchdog.verify_routed_binding', lambda *args: True)
     for base in (home, home/'foreign-root'):
-        target = base/'profiles/claire'
+        target = base/'profiles/caseqa'
         target.mkdir(parents=True)
         (target/'config.yaml').write_text('{}', encoding='utf-8')
     monkeypatch.setattr('hermes_constants.get_default_hermes_root', lambda: home/'foreign-root')
     provider = nd.ModelRouterProfilesProvider(home, lambda: service)
-    cfg = {'backends': {'model-router-profiles': {'schema': 1, 'profiles': [{'name': 'claire', 'description': ''}], 'default': 'claire'}}}
+    cfg = {'backends': {'model-router-profiles': {'schema': 1, 'profiles': [{'name': 'caseqa', 'description': ''}], 'default': 'caseqa'}}}
     with pytest.raises(DelegationRouteError): provider.route_task({}, cfg)
 
 

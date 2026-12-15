@@ -2422,7 +2422,9 @@ function InitialSetupCard({ pluginContext, data, scopeKey, settingsBusy, begin, 
       jsx(Button, { id: 'initial-setup-all', size: 'sm', variant: 'secondary', disabled: locked || !supported, onClick: () => chooseTargets('all'), children: '준비 가능한 프로필 전체 선택' }),
       jsx(Button, { id: 'initial-setup-none', size: 'sm', variant: 'secondary', disabled: locked, onClick: () => chooseTargets('none'), children: '모두 해제' })] })] }),
     jsx('div', { style: styles.profileList, children: rows.map(row => jsx(CheckRow, { id: `initial-profile-${row.name}`, label: row.name,
-      detail: labels[row.initial_setup?.action] || '지원 여부 확인 필요', checked: targets.includes(row.name), disabled: locked || !eligible.includes(row.name),
+      detail: row.initial_setup?.action === 'manual' && row.readiness?.state === 'missing'
+        ? '해당 프로필의 플러그인 관리에서 Model Router를 먼저 설치한 뒤 준비 상태를 다시 확인하세요.'
+        : labels[row.initial_setup?.action] || '지원 여부 확인 필요', checked: targets.includes(row.name), disabled: locked || !eligible.includes(row.name),
       onChange: value => chooseTargets('toggle', row.name, value) }, row.name)) }),
     jsx('p', { id: 'initial-setup-summary', style: { ...styles.hint, overflowWrap: 'anywhere' }, children: `준비할 프로필: ${targets.join(', ') || '선택 안 됨'}` }),
     !supported ? jsx('p', { style: styles.warning, children: '이 연결에서 초기 설정을 지원하는지 확인하지 못했습니다. 플러그인을 업데이트하거나 기본 플러그인 관리에서 확인하세요.' }) : null,
@@ -7079,7 +7081,7 @@ export function ProfileJobsPanel({ ctx, scope, observer, executionData, refreshE
 export default {
   id: PLUGIN_ID,
   name: '모델 및 라우팅',
-  version: '0.20.3',
+  version: '0.20.4',
   defaultEnabled: false,
   register(ctx) {
     preparationStorage = ctx.storage || null

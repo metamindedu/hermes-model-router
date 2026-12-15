@@ -10,7 +10,7 @@ function fixture(sdk = {}) {
   let rpcCalls = 0
   const ui = new Function('ROUTES_AREA', 'SIDEBAR_NAV_AREA', 'PALETTE_AREA', 'jsx', 'host', 'DesktopSDK', `${loaded}\nreturn { plugin, nativeBackendCall }`)(
     'routes', 'sidebar.nav', 'palette', jsx,
-    { state: { profile: { get: () => 'claire' } }, navigate: path => navigation.push(path), request: () => { rpcCalls++; throw new Error('unexpected RPC') } }, sdk
+    { state: { profile: { get: () => 'caseqa' } }, navigate: path => navigation.push(path), request: () => { rpcCalls++; throw new Error('unexpected RPC') } }, sdk
   )
   return { ...ui, navigation, rpcCalls: () => rpcCalls }
 }

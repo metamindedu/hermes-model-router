@@ -14,6 +14,12 @@ Hermes Model Router is an independent MIT-licensed NewMetaW plugin. Public sourc
 
 - The optional `scripts/repair_routed_session_sources.py` is a manual migration helper: dry-run by default, exact profile/job identity, before-image and conditional session-source changes on explicit apply. It is not invoked by ordinary installation or registration.
 
+## Local subagent speed records
+
+When the enabled plugin can register `llm_execution`, it automatically records up to 4,096 recent observed child attempts per execution profile in `plugin-data/model-router/subagent-speed-v1.sqlite3`. There is no separate recording switch or time-based expiry. Treat this database, backups and `speed-evidence` output as private: they link timestamps and session, child, turn and request identifiers to provider/model names, tier decisions, fallback and outcome. Do not put secrets in identifiers or model names. The observer does not save prompt or answer bodies, headers, credentials, endpoint fields or error messages, or send records to a telemetry service.
+
+The CLI reads the selected profile only. Disabling the plugin stops recording once the change takes effect; it does not erase existing rows. The row limit is not a secure-deletion guarantee. [Observation limits](docs/wiki/fast-inheritance.md#execution-evidence) apply even when a provider reports a tier.
+
 ## Credentials and network
 
 ### Opt-in Gateway profile jobs (0.10.0)

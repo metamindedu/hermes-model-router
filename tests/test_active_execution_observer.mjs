@@ -17,27 +17,27 @@ function api() {
   const code=source.replace(/import\s*\{[\s\S]*?\}\s*from\s*['"][^'"]+['"]\s*;?/g,'').replace(/^import \* as DesktopSDK from '@hermes\/plugin-sdk'\s*$/m,'').replace(/export default /g,'const pluginDefinition = ').replace(/^export\s+/gm,'')
   return new Function(...Object.keys(imports),code+'\nreturn {createActiveExecutionObserver};')(...Object.values(imports))
 }
-const scope = () => ({connectionId:'local',profile:'claire',sessionId:'parent'})
+const scope = () => ({connectionId:'local',profile:'caseqa',sessionId:'parent'})
 const frame = (seq,status='completed') => ({session_id:'parent',replay_epoch:'epoch-1',seq,type:'subagent.complete',
   payload:{delegation_id:'call-wide',subagent_id:'sa-native-0',task_index:0,status,goal:'PRIVATE_REPLAY_GOAL',summary:'PRIVATE_REPLAY_SUMMARY',api_calls:2}})
 const reply = (events, latest, recovery=false) => ({events,replay_epoch:'epoch-1',epoch:'epoch-1',latest_seq:latest,last_sequence:latest,count:events.length,snapshot_required:recovery,truncated:recovery,open_requests:[{text:'PRIVATE_NATIVE_PROMPT'}]})
 function fixture() {
   const calls=[], prohibited=[], states=new Set()
-  const state=Object.fromEntries(Object.entries({focusedSessionOwner:{connectionId:'local',profile:'claire'},focusedSessionId:'parent',connectionId:'local',profile:'claire',gateway:'open',activeSessionId:'parent'}).map(([name,value])=>[name,atom(value)]))
+  const state=Object.fromEntries(Object.entries({focusedSessionOwner:{connectionId:'local',profile:'caseqa'},focusedSessionId:'parent',connectionId:'local',profile:'caseqa',gateway:'open',activeSessionId:'parent'}).map(([name,value])=>[name,atom(value)]))
   let epoch=1
   const f={calls,prohibited,state,frames:[frame(1)],minimum:1}
   const gateway={connectionState:'open',sessionWire:'canonical',onState(fn){states.add(fn);fn(this.connectionState);return()=>states.delete(fn)},
     request(method,params,timeout,signal){calls.push({method,params,timeout,signal});return Promise.resolve().then(()=>f.serve(method,params,signal))}}
   f.gateway=gateway
   f.serve=(method,params)=>{
-    assert.equal(params.profile,'claire');assert.equal(params.session_id,'parent')
-    if(method==='plugin.model-router.execution.list') return {schema:1,origin_profile:'claire',conversation_id:'parent',rows:[{
+    assert.equal(params.profile,'caseqa');assert.equal(params.session_id,'parent')
+    if(method==='plugin.model-router.execution.list') return {schema:1,origin_profile:'caseqa',conversation_id:'parent',rows:[{
       id:'call:0',execution_mode:'native',conversation_id:'parent',parent_session_id:'parent',task_index:0,
       subagent_id:'sa-native-0',delegation_id:'opaque-unit',async_unit_id:'opaque-unit',native_call_delegation_id:'call-wide',
       requested:{kind:'profile',profile:'specialist'},observed:{kind:'unknown'},status:'queued',child_session_id:'rotated-physical'}]}
     if(method==='subagent.list') return {subagents:[]}
-    if(method==='plugin.model-router.profile_jobs.list') return {schema:1,origin_profile:'claire',parent_session_id:'parent',jobs:[]}
-    if(method==='plugin.model-router.profile_jobs.describe') return {schema:1,supported:true,origin_profile:'claire',revision:'a'.repeat(64),policy:{schema:1,enabled:false,targets:[]},targets:[]}
+    if(method==='plugin.model-router.profile_jobs.list') return {schema:1,origin_profile:'caseqa',parent_session_id:'parent',jobs:[]}
+    if(method==='plugin.model-router.profile_jobs.describe') return {schema:1,supported:true,origin_profile:'caseqa',revision:'a'.repeat(64),policy:{schema:1,enabled:false,targets:[]},targets:[]}
     if(method==='session.events.since') {
       const latest=f.frames.at(-1)?.seq || 0
       if(params.replay_epoch!=='epoch-1' || params.last_sequence<f.minimum-1) return reply([],latest,true)
@@ -75,14 +75,14 @@ test('approved observer reads only captured open origin, projects replay and nev
 })
 test('ineligible focus, owner, wire, mapping and socket states fail before any RPC', async()=>{
   for(const change of [f=>f.state.focusedSessionOwner.set(null),f=>f.state.focusedSessionId.set(null),
-    f=>f.state.focusedSessionOwner.set({connectionId:'other',profile:'claire'}),f=>f.state.profile.set('other'),
+    f=>f.state.focusedSessionOwner.set({connectionId:'other',profile:'caseqa'}),f=>f.state.profile.set('other'),
     f=>f.state.gateway.set('connecting'),f=>f.state.gateway.set('error'),f=>f.gateway.sessionWire='legacy',
     f=>f.gateway.connectionState='closed',f=>f.gateway=null,
-    f=>{f.state.connectionId.set('remote');f.state.focusedSessionOwner.set({connectionId:'remote',profile:'claire'})}]) {
+    f=>{f.state.connectionId.set('remote');f.state.focusedSessionOwner.set({connectionId:'remote',profile:'caseqa'})}]) {
     const f=fixture();try {change(f);assert.equal(f.observer.eligible(scope()),false);await assert.rejects(f.observer.read(scope()));assert.equal(f.calls.length,0);assert.deepEqual(f.prohibited,[])}finally{f.close()}
   }
   const f=fixture();try{
-    f.state.connectionId.set('remote');f.state.focusedSessionOwner.set({connectionId:'remote',profile:'claire'})
+    f.state.connectionId.set('remote');f.state.focusedSessionOwner.set({connectionId:'remote',profile:'caseqa'})
     await assert.rejects(f.observer.read({...scope(),connectionId:'remote'}));assert.equal(f.calls.length,0)
   }finally{f.close()}
 })
@@ -116,7 +116,7 @@ test('same-instance reconnect and replacement instance invalidate late data', as
 test('equivalent owner notifications do not discard valid work', async()=>{
   const f=fixture(),serve=f.serve;let release
   f.serve=(method,params,signal)=>method==='plugin.model-router.execution.list'?new Promise(resolve=>{release=()=>resolve(serve(method,params,signal))}):serve(method,params,signal)
-  try{const pending=f.observer.read(scope());await tick();f.state.focusedSessionOwner.set({connectionId:'local',profile:'claire'});release();assert.equal((await pending).rows[0].status,'completed')}finally{f.close()}
+  try{const pending=f.observer.read(scope());await tick();f.state.focusedSessionOwner.set({connectionId:'local',profile:'caseqa'});release();assert.equal((await pending).rows[0].status,'completed')}finally{f.close()}
 })
 test('one in-flight snapshot per scope/generation and sticky terminal across subsequent polls', async()=>{
   const f=fixture()
@@ -187,8 +187,8 @@ test('actual native canonical client/channel sends only observer reads on its al
   const module={exports:{}}
   new Function('require','module','exports',bundle.outputFiles[0].text)(require,module,module.exports)
   const {HermesGateway,buildRegistryProfileRoutes}=module.exports
-  assert.deepEqual(buildRegistryProfileRoutes({agents:[{connectionId:'local',profile:'claire'}],sources:[{id:'local',kind:'local'}]}),
-    [{connectionId:'local',mode:'local',profile:'claire',targetProfile:'claire'}])
+  assert.deepEqual(buildRegistryProfileRoutes({agents:[{connectionId:'local',profile:'caseqa'}],sources:[{id:'local',kind:'local'}]}),
+    [{connectionId:'local',mode:'local',profile:'caseqa',targetProfile:'caseqa'}])
   assert.match(readFileSync(path.join(core,'apps/desktop/electron/connection-registry.ts'),'utf8'),/LOCAL_CONNECTION_ID = 'local'/)
   const server=new WebSocketServer({host:'127.0.0.1',port:0})
   await new Promise(resolve=>server.once('listening',resolve))
@@ -222,7 +222,7 @@ test('actual native canonical client/channel sends only observer reads on its al
     assert.equal(wire.filter(value=>value.method==='client.capabilities').length,1,'one setup handshake, not an observer dial')
     const reads=wire.filter(value=>value.method!=='client.capabilities')
     assert.deepEqual(reads.map(value=>value.method),['plugin.model-router.execution.list','subagent.list','plugin.model-router.profile_jobs.list','session.events.since','session.events.since'])
-    assert.ok(reads.every(value=>value.params.session_id==='parent' && value.params.profile==='claire'))
+    assert.ok(reads.every(value=>value.params.session_id==='parent' && value.params.profile==='caseqa'))
     assert.deepEqual(f.prohibited,[])
   }finally{
     observer?.dispose();off();native.close();f.close()
@@ -231,12 +231,12 @@ test('actual native canonical client/channel sends only observer reads on its al
   }
 })
 // Split view: primary runtime 'parent' (stored 'parent-stored'); a tile 'tile-runtime' later takes focus.
-function withPrimaryProof(f,{owner={connectionId:'local',profile:'claire'}}={}){
+function withPrimaryProof(f,{owner={connectionId:'local',profile:'caseqa'}}={}){
   f.state.focusedStoredSessionId=f.state.focusedStoredSessionId||atom('parent-stored')
   f.state.focusedStoredSessionId.set('parent-stored');f.state.focusedSessionOwner.set(owner)
   const noted=f.observer.notePrimary({runtime:'parent',stored:'parent-stored'})
   f.state.focusedStoredSessionId.set('tile-stored');f.state.focusedSessionId.set('tile-runtime')
-  f.state.focusedSessionOwner.set({connectionId:'local',profile:'claire'})
+  f.state.focusedSessionOwner.set({connectionId:'local',profile:'caseqa'})
   return noted
 }
 function proofFixture(){const f=fixture();f.state.focusedStoredSessionId=atom('parent-stored');f.close();f.observer=api().createActiveExecutionObserver(f.host,f.sdk);f.close=()=>f.observer.dispose();return f}
@@ -252,20 +252,20 @@ test('primary own-session read needs the host-reported owner proof, never the am
     assert.deepEqual(f.observer.primaryScope(),scope())
     assert.equal(f.observer.eligible(scope()),true)
     const result=await f.observer.read(scope());assert.equal(result.rows[0].status,'completed');assert.equal(f.observer.accepts(scope(),result),true)
-    assert.ok(f.calls.every(call=>call.params.session_id==='parent' && call.params.profile==='claire'))
+    assert.ok(f.calls.every(call=>call.params.session_id==='parent' && call.params.profile==='caseqa'))
     assert.equal(f.observer.eligible({...scope(),sessionId:'some-other-tile'}),false,'an unfocused non-primary session is never admitted')
     assert.deepEqual(f.prohibited,[])
   }finally{f.close()}
 })
 test('primary proof refusals use the proven labels: other owner, unresolved owner, navigation, transport reset', async()=>{
-  // Owner proven as another profile (all-profiles navigation): the active claire socket never reads it.
+  // Owner proven as another profile (all-profiles navigation): the active caseqa socket never reads it.
   const other=proofFixture()
-  try{assert.equal(withPrimaryProof(other,{owner:{connectionId:'local',profile:'wallace'}}),true)
-    const proven={...scope(),profile:'wallace'};assert.deepEqual(other.observer.primaryScope(),proven)
+  try{assert.equal(withPrimaryProof(other,{owner:{connectionId:'local',profile:'worklab'}}),true)
+    const proven={...scope(),profile:'worklab'};assert.deepEqual(other.observer.primaryScope(),proven)
     assert.equal(other.observer.eligible(proven),false);assert.equal(other.observer.eligible(scope()),false);await assert.rejects(other.observer.read(proven));assert.equal(other.calls.length,0)
   }finally{other.close()}
   const remote=proofFixture()
-  try{assert.equal(withPrimaryProof(remote,{owner:{connectionId:'remote',profile:'claire'}}),true)
+  try{assert.equal(withPrimaryProof(remote,{owner:{connectionId:'remote',profile:'caseqa'}}),true)
     const proven={...scope(),connectionId:'remote'};assert.equal(remote.observer.eligible(proven),false);assert.equal(remote.observer.eligible(scope()),false);assert.equal(remote.calls.length,0)
   }finally{remote.close()}
   const unresolved=proofFixture()
@@ -282,7 +282,7 @@ test('primary proof refusals use the proven labels: other owner, unresolved owne
   try{withPrimaryProof(tileUnresolved);tileUnresolved.state.focusedSessionOwner.set(null)
     assert.equal(tileUnresolved.observer.notePrimary({runtime:'parent',stored:'parent-stored'}),false)
     assert.equal(tileUnresolved.observer.notePrimary({runtime:'foreign',stored:'foreign-stored'}),false)
-    tileUnresolved.state.focusedSessionOwner.set({connectionId:'local',profile:'claire'})
+    tileUnresolved.state.focusedSessionOwner.set({connectionId:'local',profile:'caseqa'})
     assert.deepEqual(tileUnresolved.observer.primaryScope(),scope(),'proof kept')
   }finally{tileUnresolved.close()}
   // notePrimary settles an unobserved transport change before answering.

@@ -19,25 +19,25 @@ async function harness(opts={}){
  const {jsx,jsxs}=require('react/jsx-runtime'),{QueryClient,QueryClientProvider,useQuery}=require('@tanstack/react-query')
  const atom=value=>{const listeners=new Set();return {get:()=>value,set(next){value=next;for(const fn of [...listeners])fn()},listen(fn){listeners.add(fn);return()=>listeners.delete(fn)}}}
  const client=new QueryClient({defaultOptions:{queries:{refetchOnWindowFocus:false,staleTime:60000}}})
- // Split view: primary pane = A (runtime ra), focused tile = B (runtime rb). Socket: local/claire.
- const state=Object.fromEntries(Object.entries({focusedSessionOwner:{connectionId:'local',profile:'claire'},focusedStoredSessionId:'B',focusedSessionId:'rb',
-   connectionId:'local',profile:'claire',gateway:'open',activeSessionId:'ra',...(opts.state||{})}).map(([k,v])=>[k,atom(v)]))
+ // Split view: primary pane = A (runtime ra), focused tile = B (runtime rb). Socket: local/caseqa.
+ const state=Object.fromEntries(Object.entries({focusedSessionOwner:{connectionId:'local',profile:'caseqa'},focusedStoredSessionId:'B',focusedSessionId:'rb',
+   connectionId:'local',profile:'caseqa',gateway:'open',activeSessionId:'ra',...(opts.state||{})}).map(([k,v])=>[k,atom(v)]))
  const f={calls:[],controlCalls:[],refuse:new Set(opts.refuse||[])}
  const transportListeners=new Set()
  const gateway={connectionState:'open',sessionWire:'canonical',onState(fn){transportListeners.add(fn);fn(this.connectionState);return()=>transportListeners.delete(fn)},async request(method,params){
   f.calls.push({method,session:params.session_id,profile:params.profile});const parent=params.session_id
   if(f.refuse.has(parent))throw Error('session_not_found')
-  if(method==='plugin.model-router.execution.list')return {schema:1,origin_profile:'claire',conversation_id:parent,rows:[{id:parent+':0',execution_mode:'native',conversation_id:parent,parent_session_id:parent,task_index:0,subagent_id:'sa-'+parent,delegation_id:'unit-'+parent,async_unit_id:'unit-'+parent,native_call_delegation_id:'call-'+parent,status:'running',model:'MODEL-OF-'+parent,requested:{kind:'model',profile:null,slot:'design'},observed:{kind:'unknown'}}]}
+  if(method==='plugin.model-router.execution.list')return {schema:1,origin_profile:'caseqa',conversation_id:parent,rows:[{id:parent+':0',execution_mode:'native',conversation_id:parent,parent_session_id:parent,task_index:0,subagent_id:'sa-'+parent,delegation_id:'unit-'+parent,async_unit_id:'unit-'+parent,native_call_delegation_id:'call-'+parent,status:'running',model:'MODEL-OF-'+parent,requested:{kind:'model',profile:null,slot:'design'},observed:{kind:'unknown'}}]}
   if(method==='subagent.list')return {subagents:[]}
-  if(method==='plugin.model-router.profile_jobs.list'&&opts.noJobs)return {schema:1,origin_profile:'claire',parent_session_id:parent,jobs:[]}
-  if(method==='plugin.model-router.profile_jobs.list')return {schema:1,origin_profile:'claire',parent_session_id:parent,jobs:[{id:'job-'+parent,origin_profile:'claire',parent_session_id:parent,target_profile:'wallace',execution_mode:'gateway',status:'running',admission_id:'adm-'+parent,can_steer:true}]}
-  if(method==='plugin.model-router.profile_jobs.describe')return {schema:1,supported:true,origin_profile:'claire',revision:'a'.repeat(64),policy:{schema:1,enabled:false,targets:[]},targets:[]}
+  if(method==='plugin.model-router.profile_jobs.list'&&opts.noJobs)return {schema:1,origin_profile:'caseqa',parent_session_id:parent,jobs:[]}
+  if(method==='plugin.model-router.profile_jobs.list')return {schema:1,origin_profile:'caseqa',parent_session_id:parent,jobs:[{id:'job-'+parent,origin_profile:'caseqa',parent_session_id:parent,target_profile:'worklab',execution_mode:'gateway',status:'running',admission_id:'adm-'+parent,can_steer:true}]}
+  if(method==='plugin.model-router.profile_jobs.describe')return {schema:1,supported:true,origin_profile:'caseqa',revision:'a'.repeat(64),policy:{schema:1,enabled:false,targets:[]},targets:[]}
   if(method==='session.events.since'){const epoch='epoch-'+parent;return {replay_epoch:epoch,epoch,events:[],latest_seq:0,last_sequence:0,count:0,truncated:false,snapshot_required:false}}
   throw Error('unexpected observer method')
  }}
  const host={state,getGateway:()=>gateway,onEvent:()=>()=>{},
-  profileRoutes:async()=>[{connectionId:'local',mode:'local',profile:'claire',targetProfile:'claire'}],
-  requestProfile:async(route,method,params)=>{f.controlCalls.push({method,session:params.session_id,job:params.job_id,operation:params.operation});return {schema:1,origin_profile:'claire',status:'ok',job:{id:params.job_id,origin_profile:'claire'}}}}
+  profileRoutes:async()=>[{connectionId:'local',mode:'local',profile:'caseqa',targetProfile:'caseqa'}],
+  requestProfile:async(route,method,params)=>{f.controlCalls.push({method,session:params.session_id,job:params.job_id,operation:params.operation});return {schema:1,origin_profile:'caseqa',status:'ok',job:{id:params.job_id,origin_profile:'caseqa'}}}}
  const Session=React.createContext({sessionId:null,storedSessionId:null})
  const created=[]
  const countedAtom=value=>{const listeners=new Set();const a={get:()=>value,set(next){value=next;for(const fn of [...listeners])fn()},listen(fn){listeners.add(fn);return()=>listeners.delete(fn)},count:()=>listeners.size};created.push(a);return a}
@@ -82,7 +82,7 @@ test('split view: after the primary was focused once, each composer shows its ow
     await focusTile(f);await f.tick()
     assert.deepEqual(models(f.text('primary')),['ra'],'primary keeps its own chat while the tile is focused')
     assert.deepEqual(models(f.text('tile')),['rb'],'the focused tile shows its own chat')
-    assert.ok(f.calls.every(c=>c.profile==='claire'))
+    assert.ok(f.calls.every(c=>c.profile==='caseqa'))
     // Primary-mode job lines explain where controls are instead of offering silent buttons.
     const details=f.el('primary').querySelector('details[data-model-router-execution="compact"]')
     await f.act(async()=>{details.open=true;details.dispatchEvent(new window.Event('toggle',{bubbles:false}))});await f.tick(2)
@@ -106,10 +106,10 @@ test('split view without an owner proof: the primary stays hidden and is never r
 })
 
 test('split view: a primary owned by another profile is never read through the active socket', {skip:!core}, async()=>{
-  const f=await harness({state:{focusedStoredSessionId:'A',focusedSessionId:'ra',focusedSessionOwner:{connectionId:'local',profile:'wallace'}}})
+  const f=await harness({state:{focusedStoredSessionId:'A',focusedSessionId:'ra',focusedSessionOwner:{connectionId:'local',profile:'worklab'}}})
   try{
     await f.mount('primary',{sessionId:'ra',storedSessionId:'A'});await f.mount('tile',{sessionId:'rb',storedSessionId:'B'});await f.tick()
-    await focusTile(f);await f.act(async()=>{f.state.focusedSessionOwner.set({connectionId:'local',profile:'claire'})});await f.tick()
+    await focusTile(f);await f.act(async()=>{f.state.focusedSessionOwner.set({connectionId:'local',profile:'caseqa'})});await f.tick()
     assert.deepEqual(models(f.text('primary')),[]);assert.deepEqual(models(f.text('tile')),['rb'])
     assert.equal(f.calls.filter(c=>c.session==='ra').length,0)
   }finally{await f.close()}
@@ -129,7 +129,7 @@ test('a late-resolving owner is recorded; a retracted owner withdraws the proof'
   const late=await harness({state:{focusedStoredSessionId:'A',focusedSessionId:'ra',focusedSessionOwner:null}})
   try{
     await late.mount('primary',{sessionId:'ra',storedSessionId:'A'});await late.mount('tile',{sessionId:'rb',storedSessionId:'B'});await late.tick()
-    await late.act(async()=>{late.state.focusedSessionOwner.set({connectionId:'local',profile:'claire'})});await late.tick()
+    await late.act(async()=>{late.state.focusedSessionOwner.set({connectionId:'local',profile:'caseqa'})});await late.tick()
     await focusTile(late);await late.tick()
     assert.deepEqual(models(late.text('primary')),['ra'],'owner resolved after the ids → recorded')
   }finally{await late.close()}
@@ -137,7 +137,7 @@ test('a late-resolving owner is recorded; a retracted owner withdraws the proof'
   try{
     await retract.mount('primary',{sessionId:'ra',storedSessionId:'A'});await retract.mount('tile',{sessionId:'rb',storedSessionId:'B'});await retract.tick()
     await retract.act(async()=>{retract.state.focusedSessionOwner.set(null)});await retract.tick()
-    await focusTile(retract);await retract.act(async()=>{retract.state.focusedSessionOwner.set({connectionId:'local',profile:'claire'})});await retract.tick()
+    await focusTile(retract);await retract.act(async()=>{retract.state.focusedSessionOwner.set({connectionId:'local',profile:'caseqa'})});await retract.tick()
     const before=retract.calls.filter(c=>c.session==='ra').length;await retract.tick()
     assert.deepEqual(models(retract.text('primary')),[],'the host withdrew the owner → no read under the old proof')
     assert.equal(retract.calls.filter(c=>c.session==='ra').length,before)

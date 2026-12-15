@@ -51,9 +51,9 @@ const profile = (name, overrides = {}) => ({
 })
 const statusFixture = (overrides = {}) => ({
   revision: 12,
-  current_profile: 'claire',
+  current_profile: 'caseqa',
   fallback_capabilities: { ...helpers.SUPPORTED_FALLBACK_CAPABILITIES },
-  profiles: [profile('default'), profile('claire'), profile('other')],
+  profiles: [profile('default'), profile('caseqa'), profile('other')],
   ...overrides
 })
 
@@ -72,10 +72,10 @@ function text(node) {
 function harness(initial = statusFixture()) {
   let data = initial, cursor = 0, dirty = false, tree
   const hooks = [], effects = [], calls = []
-  const state = Object.fromEntries(Object.entries({ profile: 'claire', connectionId: 'local', gateway: 'open' })
+  const state = Object.fromEntries(Object.entries({ profile: 'caseqa', connectionId: 'local', gateway: 'open' })
     .map(([key, value]) => [key, { value, get() { return this.value } }]))
   let responder = operation => (operation === 'fallback-preview' || operation === 'preview')
-    ? { plan_id: 'fallback-plan', changes: [{ profile: 'claire', field: 'fallbacks.native', before: 'off', after: 'on' }], warnings: [] }
+    ? { plan_id: 'fallback-plan', changes: [{ profile: 'caseqa', field: 'fallbacks.native', before: 'off', after: 'on' }], warnings: [] }
     : { status: 'applied', revision: 13 }
   const host = { state, request: async (method, args) => {
     const index = args.argv.indexOf('model-router'), operation = args.argv[index + 1]
@@ -204,13 +204,13 @@ test('the model and spare-model presets and the routed-job spare models are remo
 
 
 test('fallback targets start with all and preserve explicit subset or empty selection', () => {
-  const names = ['default', 'claire', 'other', 'claire']
-  assert.deepEqual(helpers.selectFallbackTargets(null, 'claire', names), ['default', 'claire', 'other'])
-  assert.deepEqual(helpers.selectFallbackTargets(null, 'claire', names, ['other']), ['other'])
+  const names = ['default', 'caseqa', 'other', 'caseqa']
+  assert.deepEqual(helpers.selectFallbackTargets(null, 'caseqa', names), ['default', 'caseqa', 'other'])
+  assert.deepEqual(helpers.selectFallbackTargets(null, 'caseqa', names, ['other']), ['other'])
   assert.deepEqual(helpers.selectFallbackTargets([], 'other', names), [])
-  assert.deepEqual(helpers.selectFallbackTargets(['other', 'removed', 'other'], 'claire', names), ['other'])
+  assert.deepEqual(helpers.selectFallbackTargets(['other', 'removed', 'other'], 'caseqa', names), ['other'])
   assert.deepEqual(helpers.selectFallbackSourceTarget('default', names), ['default'])
-  assert.deepEqual(helpers.reconcileFallbackTargets(['claire', 'removed'], names), ['claire'])
+  assert.deepEqual(helpers.reconcileFallbackTargets(['caseqa', 'removed'], names), ['caseqa'])
   assert.equal(helpers.reconcileFallbackTargets(null, names), null)
 })
 
@@ -253,10 +253,10 @@ test('fixed capabilities, chain constraints, role IDs, and stale scope matching 
   assert.equal(helpers.nativeFallbackValidation({ enabled: true, chain: [] }).length > 0, true)
   assert.equal(helpers.nativeFallbackValidation({ enabled: true, chain: Array.from({ length: 6 }, (_, index) => ({ provider: `p${index}`, model: `m${index}` })) }).includes('최대 5개'), true)
   assert.equal(helpers.nativeFallbackValidation({ enabled: false, chain: [{ provider: 'x', model: 'm' }, { provider: 'x', model: 'm' }] }).includes('중복'), true)
-  const preview = { scopeKey: 'A', generation: 4, profile: 'claire', scope: 'native' }
-  assert.equal(helpers.fallbackPreviewMatchesScope(preview, 'A', 4, 'claire', 'native'), true)
-  assert.equal(helpers.fallbackPreviewMatchesScope(preview, 'A', 4, 'claire', 'delegation'), false)
-  assert.equal(helpers.fallbackPreviewMatchesScope(preview, 'B', 4, 'claire', 'native'), false)
+  const preview = { scopeKey: 'A', generation: 4, profile: 'caseqa', scope: 'native' }
+  assert.equal(helpers.fallbackPreviewMatchesScope(preview, 'A', 4, 'caseqa', 'native'), true)
+  assert.equal(helpers.fallbackPreviewMatchesScope(preview, 'A', 4, 'caseqa', 'delegation'), false)
+  assert.equal(helpers.fallbackPreviewMatchesScope(preview, 'B', 4, 'caseqa', 'native'), false)
 })
 
 test('the editor sits directly under the main model picker: picker, then 이 모델을 쓸 수 없을 때, then the chain', () => {
@@ -304,7 +304,7 @@ test('the separate spare-model card, its target list, save button and presets ar
 
 test('choosing 예비 모델로 이어가기 turns it on with one row; switching off keeps the stored chain', async () => {
   const data = statusFixture()
-  data.profiles.find(row => row.name === 'claire').fallbacks.native = nativeState({ enabled: true, chain: structuredClone(SPARES), actual_chain: structuredClone(SPARES), consent: consent('native') })
+  data.profiles.find(row => row.name === 'caseqa').fallbacks.native = nativeState({ enabled: true, chain: structuredClone(SPARES), actual_chain: structuredClone(SPARES), consent: consent('native') })
   const h = harness(data)
   assert.equal(selectNode(h, 'native-fallback-mode').props.value, 'custom')
   assert.equal(h.byId('native-chain-1-model').props.value, 'deepseek-flash')
@@ -320,7 +320,7 @@ test('choosing 예비 모델로 이어가기 turns it on with one row; switching
   choose(h, 'native-fallback-mode', 'off')
   await h.click('model-section-save'); await h.flush()
   const body = lastFallback(h).body
-  assert.deepEqual(body.updates, [{ profile: 'claire', native_fallback: { enabled: false, chain: SPARES } }])
+  assert.deepEqual(body.updates, [{ profile: 'caseqa', native_fallback: { enabled: false, chain: SPARES } }])
   assert.deepEqual(body.confirmations, [], 'switching off needs no cost consent')
   // A row added and left blank is not kept when switching off.
   assert.deepEqual(helpers.nativeFallbackModeDraft({ enabled: false, chain: [] }, 'custom'), { enabled: true, chain: [{ provider: '', model: '' }] })
@@ -333,9 +333,9 @@ test('spare-model validation stays: at most five, no duplicates, never the main 
   choose(h, 'native-fallback-mode', 'custom')
   assert.match(text(h.byId('native-fallback-error')), /공급자와 모델을 입력하세요/)
   assert.equal(h.byId('model-section-save').props.disabled, true)
-  edit(h, 'native-chain-0-provider', 'primary'); edit(h, 'native-chain-0-model', 'claire-main')
+  edit(h, 'native-chain-0-provider', 'primary'); edit(h, 'native-chain-0-model', 'caseqa-main')
   assert.match(text(h.byId('native-fallback-error')), /대화 모델과 같은 모델은 예비 모델로 둘 수 없습니다/)
-  assert.match(text(h.byId('model-section-targets')), /claire의 기본 대화 모델과 대화 예비 모델은 달라야 합니다/)
+  assert.match(text(h.byId('model-section-targets')), /caseqa의 기본 대화 모델과 대화 예비 모델은 달라야 합니다/)
   assert.equal(h.byId('model-section-save').props.disabled, true)
   edit(h, 'native-chain-0-model', 'other-model')
   for (let index = 1; index < 5; index++) {
@@ -386,9 +386,9 @@ test('a spare-model-only edit sends only the narrow /fallback-preview body with 
   assert.deepEqual(h.calls.map(call => call.operation), ['fallback-preview', 'apply'], 'no store plan, no routing pass')
   assert.deepEqual(h.calls[0].body, {
     expected_revision: 12,
-    updates: [{ profile: 'claire', native_fallback: { enabled: true, chain: SPARES } }],
-    confirmations: [{ profile: 'claire', scope: 'native', allow_additional_cost: true, allow_task_rerun: false }],
-    expected: [{ profile: 'claire', native_fallback: offExpectation }]
+    updates: [{ profile: 'caseqa', native_fallback: { enabled: true, chain: SPARES } }],
+    confirmations: [{ profile: 'caseqa', scope: 'native', allow_additional_cost: true, allow_task_rerun: false }],
+    expected: [{ profile: 'caseqa', native_fallback: offExpectation }]
   })
   assert.deepEqual(h.calls[1].body, { plan_id: 'fallback-plan' })
   assert.equal(selectNode(h, 'native-fallback-mode').props.disabled, false, 'every edit was submitted: the page reloads and unlocks by itself')
@@ -415,15 +415,15 @@ test('models and spare models go together to the model targets; a target that ca
   assert.deepEqual(h.calls.map(call => call.operation), ['preview', 'apply', 'fallback-preview', 'apply'])
   const body = lastPreview(h).body
   assert.equal(body.save_scope, 'models', 'the models go through the scoped plan')
-  assert.deepEqual(body.model_targets, ['default', 'claire', 'other'], 'every target still receives the models')
+  assert.deepEqual(body.model_targets, ['default', 'caseqa', 'other'], 'every target still receives the models')
   assert.equal(body.models.main.model, 'copied-main')
   assert.equal('fallback_updates' in body, false)
   assert.deepEqual(body.expected.map(item => [item.profile, Object.keys(item).sort()]), [
-    ['default', ['actual_models', 'models', 'profile']], ['claire', ['actual_models', 'models', 'profile']], ['other', ['actual_models', 'models', 'profile']]])
+    ['default', ['actual_models', 'models', 'profile']], ['caseqa', ['actual_models', 'models', 'profile']], ['other', ['actual_models', 'models', 'profile']]])
   const spare = lastFallback(h).body
   assert.equal(spare.expected_revision, 13, 'the revision the models apply reported')
-  assert.deepEqual(spare.updates.map(update => update.profile), ['claire'])
-  assert.deepEqual(spare.expected, [{ profile: 'claire', native_fallback: offExpectation }])
+  assert.deepEqual(spare.updates.map(update => update.profile), ['caseqa'])
+  assert.deepEqual(spare.expected, [{ profile: 'caseqa', native_fallback: offExpectation }])
   assert.deepEqual(helpers.nativeFallbackTargetReason(data.profiles[1]), '')
   assert.match(helpers.nativeFallbackTargetReason(data.profiles[1], false), /확인되지 않았습니다/)
 })
@@ -457,9 +457,9 @@ test('a hand-picked target list copies the current spare models; unchanged loade
   assert.deepEqual(h.calls.map(call => call.operation), ['preview', 'apply', 'fallback-preview', 'apply'])
   const body = lastPreview(h).body
   assert.equal(body.save_scope, 'models')
-  assert.deepEqual(body.model_targets, ['claire', 'other'])
+  assert.deepEqual(body.model_targets, ['caseqa', 'other'])
   assert.deepEqual(lastFallback(h).body.updates, [
-    { profile: 'claire', native_fallback: { enabled: false, chain: [] } },
+    { profile: 'caseqa', native_fallback: { enabled: false, chain: [] } },
     { profile: 'other', native_fallback: { enabled: false, chain: [] } }
   ])
   assert.deepEqual(lastFallback(h).body.confirmations, [])
@@ -481,19 +481,19 @@ test('a hand-picked target list copies the current spare models; unchanged loade
 test('the whole-page save carries the spare models once, to the model targets', async () => {
   const h = harness(delegationStatus())
   h.setResponder(operation => operation === 'preview'
-    ? { plan_id: 'combined-plan', changes: [{ profile: 'claire', field: 'native_fallback', before: 'off', after: 'on' }], warnings: [] }
+    ? { plan_id: 'combined-plan', changes: [{ profile: 'caseqa', field: 'native_fallback', before: 'off', after: 'on' }], warnings: [] }
     : { status: 'applied', revision: 13 })
   draftSpares(h)
   h.check('model-target-other', true); h.check('model-copy-all', true)
-  assert.match(text(h.byId('draft-reference-summary')), /대화 예비 모델 적용 2개 \(claire, other\)/)
+  assert.match(text(h.byId('draft-reference-summary')), /대화 예비 모델 적용 2개 \(caseqa, other\)/)
   globalButton(h, '저장')
   await h.flush()
   assert.deepEqual(h.calls.map(call => call.operation), ['preview', 'apply'])
   const request = h.calls[0].body
-  assert.deepEqual(request.model_targets, ['claire', 'other'])
-  assert.deepEqual(request.fallback_updates.map(u => u.profile), ['claire', 'other'], 'each target once')
+  assert.deepEqual(request.model_targets, ['caseqa', 'other'])
+  assert.deepEqual(request.fallback_updates.map(u => u.profile), ['caseqa', 'other'], 'each target once')
   assert.deepEqual(request.fallback_updates.map(u => Object.keys(u).sort()), [['native_fallback', 'profile'], ['native_fallback', 'profile']])
-  assert.deepEqual(request.fallback_confirmations.map(x => [x.profile, x.scope, x.allow_task_rerun]), [['claire', 'native', false], ['other', 'native', false]])
+  assert.deepEqual(request.fallback_confirmations.map(x => [x.profile, x.scope, x.allow_task_rerun]), [['caseqa', 'native', false], ['other', 'native', false]])
   assert.equal(request.expected.filter(item => 'native_fallback' in item).length, 2)
   assert.equal(h.calls.some(x => x.operation === 'fallback-preview'), false)
   assert.deepEqual(h.calls.filter(x => x.operation === 'apply').map(x => x.body), [{ plan_id: 'combined-plan' }])
@@ -502,11 +502,11 @@ test('the whole-page save carries the spare models once, to the model targets', 
 
 test('the stored default-delegation values are never written with the spare models', async () => {
   const data = delegationStatus()
-  const claire = data.profiles.find(row => row.name === 'claire')
-  claire.fallbacks.delegation = delegationState({ mode: 'custom', chain: [{ provider: 'kept', model: 'kept-spare' }], actual_mode: 'custom', actual_chain: [{ provider: 'kept', model: 'kept-spare' }] })
+  const caseqa = data.profiles.find(row => row.name === 'caseqa')
+  caseqa.fallbacks.delegation = delegationState({ mode: 'custom', chain: [{ provider: 'kept', model: 'kept-spare' }], actual_mode: 'custom', actual_chain: [{ provider: 'kept', model: 'kept-spare' }] })
   const h = harness(data)
-  for (const id of ['fallback-management', 'routing-fallback-enabled', 'routing-fallback-save', 'routing-fallback-target-claire', 'routing-fallback-preset-openai-api',
-    'delegation-fallback-save', 'delegation-fallback-target-claire', 'delegation-fallback-template-non-openai', 'delegation-chain-0-provider']) assert.throws(() => h.byId(id), id)
+  for (const id of ['fallback-management', 'routing-fallback-enabled', 'routing-fallback-save', 'routing-fallback-target-caseqa', 'routing-fallback-preset-openai-api',
+    'delegation-fallback-save', 'delegation-fallback-target-caseqa', 'delegation-fallback-template-non-openai', 'delegation-chain-0-provider']) assert.throws(() => h.byId(id), id)
   assert.equal([...walk(h.tree)].some(node => node.props?.id === 'delegation-fallback-mode'), false)
   const page = text(h.tree)
   for (const removed of ['작업·검증 라우팅 폴백', '기본 위임 방식의 예비 모델', '다른 작업 방식의 예비 모델', '예비 모델(폴백) 설정', '기본 위임 모델 사용']) assert.equal(page.includes(removed), false, removed)
@@ -529,7 +529,7 @@ test('a spare-model save cannot apply after the source changes; unsupported or r
   h.setResponder(operation => operation === 'fallback-preview' ? new Promise(resolve => { resolvePreview = resolve }) : { status: 'applied' })
   const pending = h.click('model-section-save')
   h.state.connectionId.value = 'other-source'; h.render()
-  resolvePreview({ plan_id: 'stale-plan', changes: [{ profile: 'claire', field: 'fallbacks.native' }] })
+  resolvePreview({ plan_id: 'stale-plan', changes: [{ profile: 'caseqa', field: 'fallbacks.native' }] })
   await pending
   await h.flush()
   assert.equal(h.calls.some(call => call.operation === 'apply'), false)
@@ -538,14 +538,14 @@ test('a spare-model save cannot apply after the source changes; unsupported or r
   assert.equal(selectNode(unsupported, 'native-fallback-mode').props.disabled, true)
   assert.throws(() => unsupported.byId('routing-fallback-enabled'))
   const data = statusFixture()
-  data.profiles.find(row => row.name === 'claire').fallbacks.native = nativeState({ editable: false, enabled: true, chain: [SPARES[0]], actual_chain: [SPARES[0]] })
+  data.profiles.find(row => row.name === 'caseqa').fallbacks.native = nativeState({ editable: false, enabled: true, chain: [SPARES[0]], actual_chain: [SPARES[0]] })
   const readonly = harness(data)
   assert.match(text(readonly.byId('native-fallback-readonly')), /읽기 전용/)
   assert.equal(selectNode(readonly, 'native-fallback-mode').props.disabled, true)
   assert.equal(readonly.byId('native-chain-0-model').props.disabled, true)
   assert.equal(readonly.byId('native-chain-0-up').props.disabled, true)
   readonly.click('model-target-all'); readonly.check('model-copy-all', true)
-  assert.match(text(readonly.byId('model-section-fallback-skipped')), /default, claire, other/)
+  assert.match(text(readonly.byId('model-section-fallback-skipped')), /default, caseqa, other/)
   readonly.click('model-section-save')
   await readonly.flush()
   assert.equal('fallback_updates' in lastPreview(readonly).body, false, 'a read-only source copies only the models')
@@ -558,19 +558,19 @@ test('without confirmed fallback capabilities a hand-picked copy sends only the 
   const h = harness(data)
   assert.throws(() => h.byId('model-section-fallback-skipped'), 'nothing is copied yet')
   h.click('model-target-all'); h.check('model-copy-all', true)
-  assert.match(text(h.byId('model-section-fallback-skipped')), /대화 예비 모델을 적용하지 않는 프로필: default, claire, other/)
+  assert.match(text(h.byId('model-section-fallback-skipped')), /대화 예비 모델을 적용하지 않는 프로필: default, caseqa, other/)
   assert.match(text(h.byId('model-section-write-other')), /other: 대화 모델 저장 · 대화 예비 모델은 그대로 둠\(이 연결에서는 대화 예비 모델을 안전하게 바꿀 수 있는지 확인되지 않았습니다\.\)/)
   await h.click('model-section-save'); await h.flush()
   assert.deepEqual(h.calls.map(call => call.operation), ['preview', 'apply'])
   assert.equal(lastPreview(h).body.save_scope, 'models')
-  assert.deepEqual(lastPreview(h).body.model_targets, ['default', 'claire', 'other'])
+  assert.deepEqual(lastPreview(h).body.model_targets, ['default', 'caseqa', 'other'])
 })
 
 test('managed elsewhere, drift and warnings: one short note each, only when they apply', () => {
   const plain = harness()
   for (const id of ['native-fallback-managed', 'native-fallback-drift', 'native-fallback-warnings']) assert.throws(() => plain.byId(id), id)
   const data = statusFixture()
-  data.profiles.find(row => row.name === 'claire').fallbacks.native = nativeState({ managed: false, enabled: true, chain: [SPARES[0]], actual_chain: [SPARES[1]], drift: true, warnings: ['custom_providers_present'] })
+  data.profiles.find(row => row.name === 'caseqa').fallbacks.native = nativeState({ managed: false, enabled: true, chain: [SPARES[0]], actual_chain: [SPARES[1]], drift: true, warnings: ['custom_providers_present'] })
   const h = harness(data)
   assert.match(text(h.byId('native-fallback-managed')), /다른 설정에서 관리됩니다/)
   assert.match(text(h.byId('native-fallback-drift')), /실제로 쓰는 예비 모델이 다릅니다.*deepseek\/deepseek-flash/)
@@ -582,16 +582,16 @@ test('a spare-model edit blocks the model save while the loaded profile cannot t
   draftSpares(h)
   assert.equal(h.byId('model-section-save').props.disabled, false)
   const readonly = structuredClone(statusFixture())
-  readonly.profiles.find(row => row.name === 'claire').fallbacks.native.editable = false
+  readonly.profiles.find(row => row.name === 'caseqa').fallbacks.native.editable = false
   h.setData(readonly); h.render()
-  assert.match(text(h.byId('model-section-targets')), /claire: 이 프로필의 대화 예비 모델은 읽기 전용입니다\. 이 화면을 연 뒤 바뀌어, 바꾼 대화 예비 모델은 어느 프로필에도 저장할 수 없습니다/)
+  assert.match(text(h.byId('model-section-targets')), /caseqa: 이 프로필의 대화 예비 모델은 읽기 전용입니다\. 이 화면을 연 뒤 바뀌어, 바꾼 대화 예비 모델은 어느 프로필에도 저장할 수 없습니다/)
   assert.equal(h.byId('model-section-save').props.disabled, true, 'the loaded profile own edit is never dropped silently')
   const g = harness()
   draftSpares(g)
   const changed = structuredClone(statusFixture())
-  changed.profiles.find(row => row.name === 'claire').fallbacks.native = nativeState({ enabled: true, chain: [{ provider: 'elsewhere', model: 'external-spare' }], actual_chain: [{ provider: 'elsewhere', model: 'external-spare' }] })
+  changed.profiles.find(row => row.name === 'caseqa').fallbacks.native = nativeState({ enabled: true, chain: [{ provider: 'elsewhere', model: 'external-spare' }], actual_chain: [{ provider: 'elsewhere', model: 'external-spare' }] })
   g.setData(changed); g.render()
-  assert.match(text(g.byId('model-section-targets')), /claire 프로필의 대화 예비 모델 값이 바뀌었습니다/)
+  assert.match(text(g.byId('model-section-targets')), /caseqa 프로필의 대화 예비 모델 값이 바뀌었습니다/)
   assert.equal(g.byId('model-section-save').props.disabled, true)
   assert.equal(g.byId('global-save').props.disabled, true)
   assert.equal(g.calls.length, 0)
@@ -608,7 +608,7 @@ test('a spare-model-only save never sends the routing of other profiles, so a ro
   assert.equal(h.byId('model-section-save').props.disabled, false)
   await h.click('model-section-save'); await h.flush()
   assert.deepEqual(h.calls.map(call => call.operation), ['fallback-preview', 'apply'])
-  assert.deepEqual(h.calls[0].body.expected, [{ profile: 'claire', native_fallback: offExpectation }])
+  assert.deepEqual(h.calls[0].body.expected, [{ profile: 'caseqa', native_fallback: offExpectation }])
   // With a model edit the models plan is blocked by the same drift, as before.
   const g = harness()
   edit(g, 'model-main-model', 'edited')
@@ -623,7 +623,7 @@ test('a spare that differs from the new main model only in case is blocked befor
   edit(h, 'model-main-model', 'new-main')
   draftSpares(h, [{ provider: 'primary', model: 'NEW-MAIN' }])
   assert.match(text(h.byId('native-fallback-error')), /대화 모델과 같은 모델은 예비 모델로 둘 수 없습니다/)
-  assert.match(text(h.byId('model-section-targets')), /claire의 기본 대화 모델과 대화 예비 모델은 달라야 합니다\(대소문자만 다른 경우 포함\)/)
+  assert.match(text(h.byId('model-section-targets')), /caseqa의 기본 대화 모델과 대화 예비 모델은 달라야 합니다\(대소문자만 다른 경우 포함\)/)
   assert.equal(h.byId('model-section-save').props.disabled, true)
   h.byId('model-section-save').props.onClick(); await h.flush()
   assert.deepEqual(h.calls, [], 'no /preview, no /apply')
@@ -632,41 +632,41 @@ test('a spare that differs from the new main model only in case is blocked befor
   const g = harness()
   draftSpares(g, [{ provider: 'PRIMARY', model: 'Other-Main' }])
   g.check('model-target-other', true); g.check('model-copy-all', true)
-  assert.equal(g.byId('model-section-save').props.disabled, false, 'other will have claire-main, not other-main')
+  assert.equal(g.byId('model-section-save').props.disabled, false, 'other will have caseqa-main, not other-main')
   assert.match(text(g.byId('model-section-write-other')), /other: 대화 모델, 대화 예비 모델\(1개 사용\) 저장/)
   edit(g, 'model-main-model', 'other-main')
-  assert.match(text(g.byId('model-section-targets')), /claire의 기본 대화 모델과 대화 예비 모델은 달라야 합니다/)
+  assert.match(text(g.byId('model-section-targets')), /caseqa의 기본 대화 모델과 대화 예비 모델은 달라야 합니다/)
   assert.equal(g.byId('model-section-save').props.disabled, true)
   // The step-3 body builder runs the same check, so a retained callback cannot get past it either:
   // it is called before the first apply of the save.
-  const snapshot = { revision: 12, profile: 'claire', profiles: statusFixture().profiles, modelTargets: ['claire'],
+  const snapshot = { revision: 12, profile: 'caseqa', profiles: statusFixture().profiles, modelTargets: ['caseqa'],
     draft: { models: { ...statusFixture().profiles[1].models, main: route('primary', 'new-main', 'high') } },
-    fallbackWrite: { targets: ['claire'], value: { enabled: true, chain: [{ provider: 'primary', model: 'NEW-MAIN' }] } } }
+    fallbackWrite: { targets: ['caseqa'], value: { enabled: true, chain: [{ provider: 'primary', model: 'NEW-MAIN' }] } } }
   const built = helpers.buildModelSectionFallbackBody(snapshot, 13)
   assert.equal(built.body, null)
-  assert.match(built.errors.join(' '), /claire의 기본 대화 모델과 대화 예비 모델은 달라야 합니다/)
+  assert.match(built.errors.join(' '), /caseqa의 기본 대화 모델과 대화 예비 모델은 달라야 합니다/)
   assert.ok(helpers.buildModelSectionFallbackBody({ ...snapshot, fallbackWrite: { ...snapshot.fallbackWrite, value: { enabled: true, chain: [{ provider: 'primary', model: 'other-spare' }] } } }, 13).body)
   // Every target that receives the spare models: one that is not a model target keeps its stored main.
-  const both = { ...snapshot, fallbackWrite: { targets: ['claire', 'other'], value: { enabled: true, chain: [{ provider: 'Primary', model: 'OTHER-main' }] } } }
+  const both = { ...snapshot, fallbackWrite: { targets: ['caseqa', 'other'], value: { enabled: true, chain: [{ provider: 'Primary', model: 'OTHER-main' }] } } }
   assert.match(helpers.buildModelSectionFallbackBody(both, 13).errors.join(' '), /other의 기본 대화 모델과 대화 예비 모델은 달라야 합니다/)
 })
 
 test('a spare is compared with the stored main model only, never the actual one, like the service', async () => {
-  // Stored main primary/claire-main, actual main primary/runtime-main. The service compares with the
+  // Stored main primary/caseqa-main, actual main primary/runtime-main. The service compares with the
   // stored entry (tests/test_model_section_fallback.py), so a spare equal to the actual one is valid.
   const data = statusFixture()
-  data.profiles.find(row => row.name === 'claire').actual_models.main = route('primary', 'runtime-main', 'high')
+  data.profiles.find(row => row.name === 'caseqa').actual_models.main = route('primary', 'runtime-main', 'high')
   const h = harness(data)
   draftSpares(h, [{ provider: 'PRIMARY', model: 'RUNTIME-MAIN' }])
   assert.throws(() => h.byId('native-fallback-error'))
   assert.equal(h.byId('model-section-save').props.disabled, false)
   await h.click('model-section-save'); await h.flush()
   assert.deepEqual(h.calls.map(call => call.operation), ['fallback-preview', 'apply'])
-  assert.deepEqual(h.calls[0].body.updates, [{ profile: 'claire', native_fallback: { enabled: true, chain: [{ provider: 'PRIMARY', model: 'RUNTIME-MAIN' }] } }])
+  assert.deepEqual(h.calls[0].body.updates, [{ profile: 'caseqa', native_fallback: { enabled: true, chain: [{ provider: 'PRIMARY', model: 'RUNTIME-MAIN' }] } }])
   // The stored main model, in any case, is still refused before any request.
   const g = harness(structuredClone(data))
-  draftSpares(g, [{ provider: 'Primary', model: 'Claire-Main' }])
-  assert.match(text(g.byId('model-section-targets')), /claire의 기본 대화 모델과 대화 예비 모델은 달라야 합니다/)
+  draftSpares(g, [{ provider: 'Primary', model: 'Caseqa-Main' }])
+  assert.match(text(g.byId('model-section-targets')), /caseqa의 기본 대화 모델과 대화 예비 모델은 달라야 합니다/)
   assert.equal(g.byId('model-section-save').props.disabled, true)
   assert.deepEqual(g.calls, [])
 })
@@ -678,7 +678,7 @@ test('a save callback kept from before a refresh made the source spare models re
     const retained = h.byId('model-section-save').props.onClick
     const retainedAll = h.byId('global-save').props.onClick
     const refreshed = structuredClone(statusFixture())
-    if (change === 'read-only') refreshed.profiles.find(row => row.name === 'claire').fallbacks.native.editable = false
+    if (change === 'read-only') refreshed.profiles.find(row => row.name === 'caseqa').fallbacks.native.editable = false
     else delete refreshed.fallback_capabilities
     // The newest status reaches the page, but the retained callbacks come from the render before it.
     h.setData(refreshed); h.render()
@@ -708,9 +708,9 @@ test('a refresh that makes the loaded profile spare models non-editable blocks t
   h.check('model-target-other', true)
   assert.equal(h.byId('model-section-save').props.disabled, false, 'other can take the drafted spare models')
   const readonly = structuredClone(statusFixture())
-  readonly.profiles.find(row => row.name === 'claire').fallbacks.native.editable = false
+  readonly.profiles.find(row => row.name === 'caseqa').fallbacks.native.editable = false
   h.setData(readonly); h.render()
-  assert.match(text(h.byId('model-section-targets')), /claire: 이 프로필의 대화 예비 모델은 읽기 전용입니다\. 이 화면을 연 뒤 바뀌어, 바꾼 대화 예비 모델은 어느 프로필에도 저장할 수 없습니다\. 상태를 새로고침해/)
+  assert.match(text(h.byId('model-section-targets')), /caseqa: 이 프로필의 대화 예비 모델은 읽기 전용입니다\. 이 화면을 연 뒤 바뀌어, 바꾼 대화 예비 모델은 어느 프로필에도 저장할 수 없습니다\. 상태를 새로고침해/)
   assert.equal(h.byId('model-section-save').props.disabled, true)
   h.byId('model-section-save').props.onClick(); await h.flush()
   assert.equal(h.calls.some(call => call.operation === 'fallback-preview'), false)
@@ -721,7 +721,7 @@ test('a refresh that makes the loaded profile spare models non-editable blocks t
   const unconfirmed = structuredClone(statusFixture())
   delete unconfirmed.fallback_capabilities
   g.setData(unconfirmed); g.render()
-  assert.match(text(g.byId('model-section-targets')), /claire: 이 연결에서는 대화 예비 모델을 안전하게 바꿀 수 있는지 확인되지 않았습니다\. 이 화면을 연 뒤 바뀌어/)
+  assert.match(text(g.byId('model-section-targets')), /caseqa: 이 연결에서는 대화 예비 모델을 안전하게 바꿀 수 있는지 확인되지 않았습니다\. 이 화면을 연 뒤 바뀌어/)
   assert.equal(g.byId('model-section-save').props.disabled, true)
 })
 
@@ -731,7 +731,7 @@ test('a changed spare model with no target, or a vanished ticked target, blocks 
   h.click('model-target-none')
   assert.match(text(h.byId('model-section-targets')), /적용 대상이 0개입니다/)
   assert.equal(h.byId('model-section-save').props.disabled, true)
-  h.check('model-target-claire', true)
+  h.check('model-target-caseqa', true)
   h.check('model-target-other', true)
   assert.equal(h.byId('model-section-save').props.disabled, false)
   const fewer = structuredClone(statusFixture()); fewer.profiles = fewer.profiles.filter(row => row.name !== 'other')
@@ -775,7 +775,7 @@ test('one save locks the spare-model editor until its one apply completes', asyn
   globalButton(h, '저장')
   assert.equal(selectNode(h, 'native-fallback-mode').props.disabled, true)
   assert.equal(h.byId('native-chain-0-up').props.disabled, true)
-  resolve({ plan_id: 'obsolete-combined', changes: [{ profile: 'claire', field: 'native_fallback' }] })
+  resolve({ plan_id: 'obsolete-combined', changes: [{ profile: 'caseqa', field: 'native_fallback' }] })
   await h.flush()
   assert.throws(() => h.byId('confirm-preview'))
   assert.equal(h.calls.filter(x => x.operation === 'apply').length, 1)
@@ -811,11 +811,11 @@ test('delegation consent binds non-off modes, has no fresh-task flag, and payloa
   const status = delegationStatus()
   for (const mode of ['default', 'custom']) {
     const value = { mode, chain: mode === 'custom' ? [{ provider: 'xiaomi', model: 'test' }] : [] }
-    const body = helpers.buildFallbackPreviewBody(12, 'delegation', ['claire'], value, status.profiles, true, false)
-    assert.deepEqual(body.updates, [{ profile: 'claire', delegation_fallback: value }])
-    assert.deepEqual(body.confirmations, [{ profile: 'claire', scope: 'delegation', allow_additional_cost: true, allow_task_rerun: false }])
+    const body = helpers.buildFallbackPreviewBody(12, 'delegation', ['caseqa'], value, status.profiles, true, false)
+    assert.deepEqual(body.updates, [{ profile: 'caseqa', delegation_fallback: value }])
+    assert.deepEqual(body.confirmations, [{ profile: 'caseqa', scope: 'delegation', allow_additional_cost: true, allow_task_rerun: false }])
   }
-  const body = helpers.buildFallbackPreviewBody(12, 'delegation', ['claire'], { mode: 'off', chain: [] }, status.profiles, false, false)
+  const body = helpers.buildFallbackPreviewBody(12, 'delegation', ['caseqa'], { mode: 'off', chain: [] }, status.profiles, false, false)
   assert.deepEqual(body.confirmations, [])
 })
 
@@ -823,7 +823,7 @@ test('a stored delegation fallback draft is never part of a combined body, even 
   const status = delegationStatus()
   const draft = helpers.copyProfileDraft(status.profiles[1])
   const delegation = { mode: 'custom', chain: [{ provider: 'xiaomi', model: 'test' }] }
-  const result = helpers.buildCombinedPreviewBody(12, 'claire', draft, [], ['default', 'claire', 'other'],
+  const result = helpers.buildCombinedPreviewBody(12, 'caseqa', draft, [], ['default', 'caseqa', 'other'],
     { native: null, delegation }, { native: null, delegation: { mode: 'default', chain: [] } },
     { delegation: ['other'] }, status.profiles, true, { delegation: true })
   assert.deepEqual(result.errors, [])
@@ -879,7 +879,7 @@ test('a saved spare-model copy is not repeated on a later model-only save', asyn
   h.check('model-target-other', true); h.check('model-copy-all', true)
   await h.click('model-section-save')
   await h.flush()
-  assert.deepEqual(lastFallback(h).body.updates.map(update => update.profile), ['claire', 'other'])
+  assert.deepEqual(lastFallback(h).body.updates.map(update => update.profile), ['caseqa', 'other'])
   assert.equal(h.calls.filter(c => c.operation === 'apply').length, 2, 'the models, then the spare models')
   // Someone subsequently changed the former copy target. Do not replay the copy.
   data.revision = 13
@@ -900,7 +900,7 @@ test('a saved spare-model copy is not repeated on a later model-only save', asyn
   h.check('model-target-other', false); h.check('model-copy-all', true)
   await h.click('model-section-save')
   await h.flush()
-  assert.deepEqual(lastFallback(h).body.updates.map(update => update.profile), ['claire'])
+  assert.deepEqual(lastFallback(h).body.updates.map(update => update.profile), ['caseqa'])
 })
 
 test('one catalog choice edits provider and model of a spare entry in the same turn; a retained callback stays rejected', async () => {

@@ -24,11 +24,11 @@ const ownModelSlots = ['design', 'verify-complex', 'advise']
 const offSlots = () => Object.fromEntries(slotIds.map(id => [id, { mode: 'off', chain: [] }]))
 const declarations = () => Object.fromEntries(slotIds.map(id => [id, ownModelSlots.includes(id)
   ? { follow: 'custom', custom: route('operator', 'independent-slot-model', 'high') } : { follow: 'main', custom: null }]))
-const fixture = () => ({ revision: 7, current_profile: 'claire', recent_apply: null,
-  readiness_context: { schema: 1, base_identity: 'd'.repeat(64), source_profile: 'claire', release: null },
+const fixture = () => ({ revision: 7, current_profile: 'caseqa', recent_apply: null,
+  readiness_context: { schema: 1, base_identity: 'd'.repeat(64), source_profile: 'caseqa', release: null },
   slot_capabilities: { schema: 1, slots: slotIds, purposes: {}, follows: ['main', 'custom'], blocking_profiles: [] },
-  profiles: ['default', 'claire', 'other'].map(name => ({ name, models: structuredClone(models), actual_models: structuredClone(models),
-    routing: { ...structuredClone(routing), enabled: name === 'claire' }, drift: [],
+  profiles: ['default', 'caseqa', 'other'].map(name => ({ name, models: structuredClone(models), actual_models: structuredClone(models),
+    routing: { ...structuredClone(routing), enabled: name === 'caseqa' }, drift: [],
     slots: { schema: 1, capable: true, stored: [], declarations: declarations() },
     native_delegation: { schema: 1, supported: true, editable: true, backend: 'model-router', digest: 'a'.repeat(64),
       profile_routes: { profiles: [], default: null },
@@ -63,7 +63,7 @@ function helpers(sdk = {}) {
 // RouterPage with in-memory hooks. The picker button is kept as an unrendered
 // node and rendered on demand with its own hook slots, so its local open state
 // never shares the page's positional hook list.
-function harness({ sdk = { ...DIALOG_SDK, ...MENU_SDK }, activeProfile = 'claire' } = {}) {
+function harness({ sdk = { ...DIALOG_SDK, ...MENU_SDK }, activeProfile = 'caseqa' } = {}) {
   let data = fixture(), dirty = false, tree
   const page = { hooks: [], cursor: 0 }, effects = [], calls = [], catalogCalls = [], pickerScopes = new Map()
   let scope = page
@@ -76,11 +76,11 @@ function harness({ sdk = { ...DIALOG_SDK, ...MENU_SDK }, activeProfile = 'claire
     const index = args.argv.indexOf('model-router'), operation = args.argv[index + 1], body = JSON.parse(args.argv.at(-1))
     calls.push({ operation, body, profile: args.profile })
     const result = operation === 'status' ? structuredClone(data)
-      : operation === 'preview' ? { plan_id: `test-plan-${calls.length}`, changes: [{ profile: 'claire', field: 'models.main', before: 'before', after: 'after' }], warnings: [] }
+      : operation === 'preview' ? { plan_id: `test-plan-${calls.length}`, changes: [{ profile: 'caseqa', field: 'models.main', before: 'before', after: 'after' }], warnings: [] }
         : { status: 'applied', revision: 8 }
     return { code: 0, output: `MODEL_ROUTER_JSON:${JSON.stringify(result)}\n` }
   } }
-  host.profileRoutes = async () => ['default', 'claire', 'other'].map(profile => ({ mode: 'local', connectionId: 'local', profile, targetProfile: profile }))
+  host.profileRoutes = async () => ['default', 'caseqa', 'other'].map(profile => ({ mode: 'local', connectionId: 'local', profile, targetProfile: profile }))
   host.requestProfile = async (descriptor, method, args) => { catalogCalls.push({ via: 'requestProfile', descriptor, method, args }); return { providers: [] } }
   const useState = initial => {
     const { hooks } = scope, index = scope.cursor++
@@ -225,10 +225,10 @@ test('a role without a level takes the host default once; an unlisted stored lev
   assert.deepEqual(edits, [['provider', 'deepseek'], ['model', 'deepseek-flash']])
 })
 
-function transport({ profile = 'claire', connectionId = 'local', routes } = {}) {
+function transport({ profile = 'caseqa', connectionId = 'local', routes } = {}) {
   const log = []
   const state = { profile: { value: profile, get() { return this.value } }, connectionId: { value: connectionId, get() { return this.value } } }
-  const list = routes || ['default', 'claire', 'other'].map(name => ({ mode: 'local', connectionId: 'local', profile: name, targetProfile: name }))
+  const list = routes || ['default', 'caseqa', 'other'].map(name => ({ mode: 'local', connectionId: 'local', profile: name, targetProfile: name }))
   return { log, state, request: async (method, params) => { log.push(['request', method, params]); return { providers: [{ slug: 'active' }] } },
     profileRoutes: async () => { log.push(['routes']); return structuredClone(list) },
     requestProfile: async (descriptor, method, params, ...rest) => { log.push(['requestProfile', descriptor, method, params, rest.length]); return { providers: [{ slug: 'routed' }] } } }
@@ -236,34 +236,34 @@ function transport({ profile = 'claire', connectionId = 'local', routes } = {}) 
 
 test('catalog transport reads only the loaded active profile inventory and discards caller parameters', async () => {
   const api = helpers(), wire = transport()
-  const request = api.createModelCatalogRequest(wire, { profile: 'claire', activeProfile: 'claire', connectionId: 'local' })
+  const request = api.createModelCatalogRequest(wire, { profile: 'caseqa', activeProfile: 'caseqa', connectionId: 'local' })
   const reply = await request('model.options', { refresh: true, include_unconfigured: true, explicit_only: false, session_id: 'other-session', profile: 'default' })
   assert.deepEqual(reply, { providers: [{ slug: 'active' }] })
-  assert.deepEqual(wire.log, [['request', 'model.options', { profile: 'claire', explicit_only: true }]])
+  assert.deepEqual(wire.log, [['request', 'model.options', { profile: 'caseqa', explicit_only: true }]])
   for (const method of ['config.set', 'session.mutate', 'model.save_key', 'cli.exec', '']) await assert.rejects(request(method, {}), /모델 목록만/)
   assert.equal(wire.log.length, 1, 'no other method reaches the transport')
 })
 
 test('another loaded profile is read only through its exact fresh local route descriptor', async () => {
   const api = helpers(), wire = transport()
-  const request = api.createModelCatalogRequest(wire, { profile: 'other', activeProfile: 'claire', connectionId: 'local' })
+  const request = api.createModelCatalogRequest(wire, { profile: 'other', activeProfile: 'caseqa', connectionId: 'local' })
   assert.deepEqual(await request('model.options', { refresh: true }), { providers: [{ slug: 'routed' }] })
   assert.deepEqual(wire.log, [['routes'], ['requestProfile', { mode: 'local', connectionId: 'local', profile: 'other', targetProfile: 'other' }, 'model.options', { profile: 'other', explicit_only: true }, 0]])
   const cases = {
-    absent: [{ mode: 'local', connectionId: 'local', profile: 'claire', targetProfile: 'claire' }],
-    alias: [{ mode: 'local', connectionId: 'local', profile: 'claire', targetProfile: 'claire' }, { mode: 'local', connectionId: 'local', profile: 'other-alias', targetProfile: 'other' }],
-    ambiguous: [{ mode: 'local', connectionId: 'local', profile: 'claire', targetProfile: 'claire' }, ...[1, 2].map(() => ({ mode: 'local', connectionId: 'local', profile: 'other', targetProfile: 'other' }))],
-    remote: [{ mode: 'local', connectionId: 'local', profile: 'claire', targetProfile: 'claire' }, { mode: 'remote', connectionId: 'local', profile: 'other', targetProfile: 'other' }],
-    foreign: [{ mode: 'local', connectionId: 'local', profile: 'claire', targetProfile: 'claire' }, { mode: 'local', connectionId: 'elsewhere', profile: 'other', targetProfile: 'other' }],
+    absent: [{ mode: 'local', connectionId: 'local', profile: 'caseqa', targetProfile: 'caseqa' }],
+    alias: [{ mode: 'local', connectionId: 'local', profile: 'caseqa', targetProfile: 'caseqa' }, { mode: 'local', connectionId: 'local', profile: 'other-alias', targetProfile: 'other' }],
+    ambiguous: [{ mode: 'local', connectionId: 'local', profile: 'caseqa', targetProfile: 'caseqa' }, ...[1, 2].map(() => ({ mode: 'local', connectionId: 'local', profile: 'other', targetProfile: 'other' }))],
+    remote: [{ mode: 'local', connectionId: 'local', profile: 'caseqa', targetProfile: 'caseqa' }, { mode: 'remote', connectionId: 'local', profile: 'other', targetProfile: 'other' }],
+    foreign: [{ mode: 'local', connectionId: 'local', profile: 'caseqa', targetProfile: 'caseqa' }, { mode: 'local', connectionId: 'elsewhere', profile: 'other', targetProfile: 'other' }],
     sourceless: [{ mode: 'local', connectionId: 'local', profile: 'other', targetProfile: 'other' }]
   }
   for (const [name, routes] of Object.entries(cases)) {
     const refused = transport({ routes })
-    await assert.rejects(api.createModelCatalogRequest(refused, { profile: 'other', activeProfile: 'claire', connectionId: 'local' })('model.options'), /ID 직접 입력/, name)
+    await assert.rejects(api.createModelCatalogRequest(refused, { profile: 'other', activeProfile: 'caseqa', connectionId: 'local' })('model.options'), /ID 직접 입력/, name)
     assert.deepEqual(refused.log, [['routes']], `${name}: nothing is requested`)
   }
   const legacy = transport(); delete legacy.requestProfile
-  await assert.rejects(api.createModelCatalogRequest(legacy, { profile: 'other', activeProfile: 'claire', connectionId: 'local' })('model.options'), /ID 직접 입력/)
+  await assert.rejects(api.createModelCatalogRequest(legacy, { profile: 'other', activeProfile: 'caseqa', connectionId: 'local' })('model.options'), /ID 직접 입력/)
   assert.deepEqual(legacy.log, [])
 })
 
@@ -271,15 +271,15 @@ test('a changed connection or profile and an unusable scope refuse before any ca
   const api = helpers()
   for (const change of [wire => { wire.state.profile.value = 'default' }, wire => { wire.state.connectionId.value = 'elsewhere' }]) {
     const wire = transport(); change(wire)
-    await assert.rejects(api.createModelCatalogRequest(wire, { profile: 'claire', activeProfile: 'claire', connectionId: 'local' })('model.options'), /바뀌었습니다/)
-    await assert.rejects(api.createModelCatalogRequest(wire, { profile: 'other', activeProfile: 'claire', connectionId: 'local' })('model.options'), /바뀌었습니다/)
+    await assert.rejects(api.createModelCatalogRequest(wire, { profile: 'caseqa', activeProfile: 'caseqa', connectionId: 'local' })('model.options'), /바뀌었습니다/)
+    await assert.rejects(api.createModelCatalogRequest(wire, { profile: 'other', activeProfile: 'caseqa', connectionId: 'local' })('model.options'), /바뀌었습니다/)
     assert.deepEqual(wire.log, [])
   }
   const late = transport(), routes = late.profileRoutes
   late.profileRoutes = async () => { const value = await routes(); late.state.profile.value = 'default'; return value }
-  await assert.rejects(api.createModelCatalogRequest(late, { profile: 'other', activeProfile: 'claire', connectionId: 'local' })('model.options'), /바뀌었습니다/)
+  await assert.rejects(api.createModelCatalogRequest(late, { profile: 'other', activeProfile: 'caseqa', connectionId: 'local' })('model.options'), /바뀌었습니다/)
   assert.deepEqual(late.log, [['routes']], 'a switch during route lookup cancels the routed read')
-  for (const scope of [null, {}, { profile: 'claire' }, { profile: '../claire', activeProfile: 'claire', connectionId: 'local' }, { profile: 'Claire', activeProfile: 'claire', connectionId: 'local' }, { profile: 7, activeProfile: 'claire', connectionId: 'local' }]) {
+  for (const scope of [null, {}, { profile: 'caseqa' }, { profile: '../caseqa', activeProfile: 'caseqa', connectionId: 'local' }, { profile: 'Caseqa', activeProfile: 'caseqa', connectionId: 'local' }, { profile: 7, activeProfile: 'caseqa', connectionId: 'local' }]) {
     const wire = transport()
     await assert.rejects(api.createModelCatalogRequest(wire, scope)('model.options'), /불러온 프로필을 확인할 수 없습니다/)
     assert.deepEqual(wire.log, [])
@@ -289,14 +289,14 @@ test('a changed connection or profile and an unusable scope refuse before any ca
 test('every model route shows the catalog picker with exact IDs kept under manual entry', () => {
   const h = harness()
   assert.deepEqual(h.pickerIds().sort(), ['model-compression-picker', 'model-main-picker', 'model-title-picker', 'slot-advise-picker', 'slot-design-picker', 'slot-verify-complex-picker'])
-  assert.match(text(h.byId('model-catalog-note')), /불러온 프로필\(claire\)/)
+  assert.match(text(h.byId('model-catalog-note')), /불러온 프로필\(caseqa\)/)
   const main = h.picker('model-main-picker')
   assert.equal(main.trigger.props.disabled, false)
   assert.equal(main.trigger.props['aria-label'], '모델: openai-codex / gpt-6-astra-900k')
   assert.match(text(main.trigger), /gpt-6-astra-900k/)
   assert.match(text(main.trigger), /openai-codex/)
   assert.equal(main.dropdown.props.open, false)
-  assert.deepEqual({ profile: main.menu.props.profile, owner: main.menu.props.ownerConnectionId }, { profile: 'claire', owner: 'local' })
+  assert.deepEqual({ profile: main.menu.props.profile, owner: main.menu.props.ownerConnectionId }, { profile: 'caseqa', owner: 'local' })
   assert.equal(main.menu.props.controller.current.effort, 'medium')
   // Exact identifiers stay editable, inside a native disclosure.
   const manual = h.nodes().filter(node => node.type === 'details' && [...walk(node)].some(child => child.props?.id === 'model-main-model'))
@@ -330,8 +330,8 @@ test('a catalog choice fills the draft only and is saved through the existing pr
   assert.deepEqual(saved.map(body => body.save_scope), ['models', 'routing'])
   assert.equal(appliedIds.length, saved.length, 'each apply refers to a different issued plan')
   const payload = saved.find(body => body.save_scope === 'models'), slotPayload = saved.find(body => body.save_scope === 'routing')
-  assert.deepEqual(payload.model_targets, ['claire']); assert.deepEqual(payload.routing_targets, [])
-  assert.deepEqual(slotPayload.model_targets, []); assert.deepEqual(slotPayload.routing_targets, ['claire'])
+  assert.deepEqual(payload.model_targets, ['caseqa']); assert.deepEqual(payload.routing_targets, [])
+  assert.deepEqual(slotPayload.model_targets, []); assert.deepEqual(slotPayload.routing_targets, ['caseqa'])
   assert.deepEqual(payload.models.main, route('deepseek', 'deepseek-flash', 'medium'))
   assert.deepEqual(payload.models.title, route('openai-codex', 'gpt-6-luna', 'low'))
   assert.equal(Object.hasOwn(payload.models, 'delegation'), false, 'the delegation model is never sent')
@@ -359,7 +359,7 @@ test('the menu opens only while enabled and closes through the host close contex
 test('the catalog follows the loaded profile and reaches a non-active profile by its exact route', async () => {
   const h = harness()
   await h.picker('model-main-picker').menu.props.request('model.options', { refresh: true })
-  assert.deepEqual(h.catalogCalls, [{ via: 'request', method: 'model.options', args: { profile: 'claire', explicit_only: true } }])
+  assert.deepEqual(h.catalogCalls, [{ via: 'request', method: 'model.options', args: { profile: 'caseqa', explicit_only: true } }])
   h.selectProfile('other')
   const other = h.picker('model-main-picker').menu
   assert.equal(other.props.profile, 'other')

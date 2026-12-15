@@ -17,7 +17,7 @@ const profile = (name, timeouts) => ({
     title: route('fixture-provider', `${name}-title`, 'none')
   },
   actual_models: { main: route('fixture-provider', `${name}-main`), delegation: route('fixture-provider', `${name}-delegate`) },
-  routing: { enabled: name === 'claire', slots: {} },
+  routing: { enabled: name === 'caseqa', slots: {} },
   fallbacks: {
     native: { managed: true, editable: true, enabled: false, chain: [], actual_chain: [], drift: false, warnings: [], consent: null },
     delegation: { managed: true, editable: true, mode: 'default', chain: [], actual_mode: 'default', actual_chain: [], drift: false, warnings: [], consent: null }
@@ -26,13 +26,13 @@ const profile = (name, timeouts) => ({
 })
 const statusFixture = () => ({
   revision: 12,
-  current_profile: 'claire',
+  current_profile: 'caseqa',
   fallback_capabilities: {
     native_trigger: 'hermes_runtime', native_execution: 'continue_conversation', native_reasoning: 'profile_overrides'
   },
   profiles: [
     profile('default', timeoutDto(3, 0, {})),
-    profile('claire', timeoutDto(8, 0, { design: 3600 })),
+    profile('caseqa', timeoutDto(8, 0, { design: 3600 })),
     profile('other', timeoutDto(11, 12, { design: 7200 }))
   ]
 })
@@ -52,7 +52,7 @@ function text(node) {
 function harness(initial = statusFixture()) {
   let data = initial, cursor = 0, dirty = false, tree
   const hooks = [], effects = [], calls = []
-  const state = Object.fromEntries(Object.entries({ profile: 'claire', connectionId: 'local', gateway: 'open' })
+  const state = Object.fromEntries(Object.entries({ profile: 'caseqa', connectionId: 'local', gateway: 'open' })
     .map(([key, value]) => [key, { value, get() { return this.value } }]))
   let responder = operation => operation === 'preview'
     ? { plan_id: 'section-plan', changes: [], warnings: [] }
@@ -160,14 +160,14 @@ function expectedTimeout(profileName, revision, delegate, slots) {
 
 test('timeout targets default to eligible profiles and manual empty selection survives profile changes and refresh without copy intent', async () => {
   const h = harness()
-  for (const name of ['default', 'claire', 'other']) assert.equal(h.byId(`timeout-target-${name}`).props.checked, true)
+  for (const name of ['default', 'caseqa', 'other']) assert.equal(h.byId(`timeout-target-${name}`).props.checked, true)
   h.click('timeout-target-none')
   h.selectProfile('other')
-  for (const name of ['default', 'claire', 'other']) assert.equal(h.byId(`timeout-target-${name}`).props.checked, false)
+  for (const name of ['default', 'caseqa', 'other']) assert.equal(h.byId(`timeout-target-${name}`).props.checked, false)
   h.setData(structuredClone(h.data()))
   await h.clickLabel('상태 새로고침')
   await h.flush()
-  for (const name of ['default', 'claire', 'other']) assert.equal(h.byId(`timeout-target-${name}`).props.checked, false)
+  for (const name of ['default', 'caseqa', 'other']) assert.equal(h.byId(`timeout-target-${name}`).props.checked, false)
   assert.doesNotMatch(text(h.tree), /전체 저장에 복사 의도 포함/)
   h.input('model-main-model', 'models-only-after-refresh')
   await h.click('global-save')
@@ -180,7 +180,7 @@ test('timeout target eligibility is DTO-backed; source-only and manual nonempty 
   data.profiles.push(profile('readonly', timeoutDto(15, 99, {}, false)))
   data.profiles.push(profile('unsupported', undefined))
   const h = harness(data)
-  for (const name of ['default', 'claire', 'other']) assert.equal(h.byId(`timeout-target-${name}`).props.checked, true)
+  for (const name of ['default', 'caseqa', 'other']) assert.equal(h.byId(`timeout-target-${name}`).props.checked, true)
   assert.equal(h.byId('timeout-target-readonly').props.checked, false)
   assert.equal(h.byId('timeout-target-readonly').props.disabled, true)
   assert.equal(h.byId('timeout-target-unsupported').props.checked, false)
@@ -188,21 +188,21 @@ test('timeout target eligibility is DTO-backed; source-only and manual nonempty 
 
   h.click('timeout-target-source')
   for (const name of ['default', 'other', 'readonly']) assert.equal(h.byId(`timeout-target-${name}`).props.checked, false)
-  assert.equal(h.byId('timeout-target-claire').props.checked, true)
+  assert.equal(h.byId('timeout-target-caseqa').props.checked, true)
   h.selectProfile('other')
-  assert.equal(h.byId('timeout-target-claire').props.checked, true)
+  assert.equal(h.byId('timeout-target-caseqa').props.checked, true)
 
   h.click('timeout-target-none')
   h.check('timeout-target-default', true)
   h.check('timeout-target-other', true)
-  h.selectProfile('claire')
+  h.selectProfile('caseqa')
   const refreshed = structuredClone(h.data())
   refreshed.profiles.find(row => row.name === 'other').timeouts.revision = 12
   h.setData(refreshed)
   await h.clickLabel('상태 새로고침')
   await h.flush()
   assert.equal(h.byId('timeout-target-default').props.checked, true)
-  assert.equal(h.byId('timeout-target-claire').props.checked, false)
+  assert.equal(h.byId('timeout-target-caseqa').props.checked, false)
   assert.equal(h.byId('timeout-target-other').props.checked, true)
   assert.doesNotMatch(text(h.tree), /전체 저장에 복사 의도 포함/)
 })
@@ -224,9 +224,9 @@ test('model section save ignores dirty timeout and re-enable drafts and uses sto
   await h.flush()
   const body = lastPreview(h).body
   assert.equal(body.save_scope, 'models')
-  assert.deepEqual(body.model_targets, ['claire'])
+  assert.deepEqual(body.model_targets, ['caseqa'])
   assert.deepEqual(body.routing_targets, [])
-  assert.deepEqual(body.routing_profiles, ['claire'], 'a ticked re-enable box is not part of the model save')
+  assert.deepEqual(body.routing_profiles, ['caseqa'], 'a ticked re-enable box is not part of the model save')
   assert.equal(body.models.main.model, 'unsaved-model-draft')
   assert.deepEqual(body.routing, { enabled: true, slots: {} }, 'the loaded routing, nothing else')
   assert.equal('timeout_updates' in body, false)
@@ -238,7 +238,7 @@ test('model section save ignores dirty timeout and re-enable drafts and uses sto
 
 test('re-enable save changes activation membership only, with baseline models, routes, timeouts and fallback', async () => {
   const h = harness()
-  const sourceModels = structuredClone(profileRow(h, 'claire').models)
+  const sourceModels = structuredClone(profileRow(h, 'caseqa').models)
   h.input('model-main-model', 'dirty-unsaved-model')
   h.input('delegate-total-minutes', '12345')
   h.click('model-target-all')
@@ -250,7 +250,7 @@ test('re-enable save changes activation membership only, with baseline models, r
   assert.equal(body.save_scope, 'routing')
   assert.deepEqual(body.model_targets, [])
   assert.deepEqual(body.routing_targets, [], 'nothing is copied to other profiles')
-  assert.deepEqual(body.routing_profiles, ['claire', 'other'])
+  assert.deepEqual(body.routing_profiles, ['caseqa', 'other'])
   // Baseline models of the roles the page edits; the delegation role is never sent.
   assert.deepEqual(body.models, (({ delegation: _kept, ...rest }) => rest)(sourceModels))
   // Membership only: no routing target takes the (empty) slot map of the full form.
@@ -279,8 +279,8 @@ test('an explicit timeout target action gives whole-page save one-time permissio
 
 test('timeout-only save copies unchanged values to a frozen manual subset and omits dirty model/routing/fallback drafts', async () => {
   const h = harness()
-  const sourceModels = structuredClone(profileRow(h, 'claire').models)
-  const sourceRouting = structuredClone(profileRow(h, 'claire').routing)
+  const sourceModels = structuredClone(profileRow(h, 'caseqa').models)
+  const sourceRouting = structuredClone(profileRow(h, 'caseqa').routing)
   h.click('timeout-target-none')
   h.check('timeout-target-other', true); h.check('timeout-copy-all', true)
   h.input('model-main-model', 'dirty-model')
@@ -292,7 +292,7 @@ test('timeout-only save copies unchanged values to a frozen manual subset and om
   assert.equal(body.save_scope, 'timeouts')
   assert.deepEqual(body.model_targets, [])
   assert.deepEqual(body.routing_targets, [])
-  assert.deepEqual(body.routing_profiles, ['claire'])
+  assert.deepEqual(body.routing_profiles, ['caseqa'])
   // Baseline models of the roles the page edits; the delegation role is never sent.
   assert.deepEqual(body.models, (({ delegation: _kept, ...rest }) => rest)(sourceModels))
   assert.deepEqual(body.routing, sourceRouting)
@@ -362,7 +362,7 @@ test('source change preserves timeout targets but clears previous one-shot copy 
   const h = harness()
   h.click('timeout-target-source')
   h.selectProfile('other')
-  assert.equal(h.byId('timeout-target-claire').props.checked, true)
+  assert.equal(h.byId('timeout-target-caseqa').props.checked, true)
   assert.equal(h.byId('timeout-target-other').props.checked, false)
   h.input('model-main-model', 'model-only-after-source-switch')
   await h.click('global-save')
@@ -376,12 +376,12 @@ for (const action of ['individual-save', 'new-edit', 'new-target-action']) {
     h.click('timeout-target-source')
     h.selectProfile('other')
     if (action === 'new-edit') h.input('delegate-total-minutes', '21')
-    if (action === 'new-target-action') h.check('timeout-target-claire', true)
+    if (action === 'new-target-action') h.check('timeout-target-caseqa', true)
     // v0.15.0: unchanged values are copied only with the explicit checkbox.
     if (action !== 'new-edit') h.check('timeout-copy-all', true)
     await h.click(action === 'individual-save' ? 'timeouts-save' : 'global-save')
     await h.flush()
-    assert.deepEqual(lastPreview(h).body.timeout_updates, [expectedTimeout('claire', 8, action === 'new-edit' ? 1260 : 12, { design: 7200 })])
+    assert.deepEqual(lastPreview(h).body.timeout_updates, [expectedTimeout('caseqa', 8, action === 'new-edit' ? 1260 : 12, { design: 7200 })])
   })
 }
 
@@ -389,7 +389,7 @@ for (const kind of ['readonly', 'unsupported']) {
   test(`a selected timeout target becoming ${kind} stays selected and blocks the complete save`, async () => {
     const h = harness()
     h.click('timeout-target-none')
-    h.check('timeout-target-claire', true)
+    h.check('timeout-target-caseqa', true)
     h.check('timeout-target-other', true)
     const changed = structuredClone(h.data())
     const target = changed.profiles.find(row => row.name === 'other')
@@ -408,7 +408,7 @@ for (const kind of ['readonly', 'unsupported']) {
 test('a chosen time-limit target that disappears stays ticked and blocks that save by name', () => {
   const h = harness()
   h.click('timeout-target-none')
-  h.check('timeout-target-claire', true); h.check('timeout-target-other', true)
+  h.check('timeout-target-caseqa', true); h.check('timeout-target-other', true)
   const fewer = structuredClone(h.data()); fewer.profiles = fewer.profiles.filter(row => row.name !== 'other')
   h.setData(fewer); h.render()
   assert.equal(h.byId('timeout-target-other').props.checked, true)
@@ -438,7 +438,7 @@ test('the page-made time-limit default follows a newly eligible profile until th
 test('partial: a time-limit save sends only the changed field to each target; copy-all sends every value', async () => {
   const data = statusFixture(); data.partial_save_schema = 1
   const h = harness(data)
-  h.click('timeout-target-none'); h.check('timeout-target-claire', true); h.check('timeout-target-other', true)
+  h.click('timeout-target-none'); h.check('timeout-target-caseqa', true); h.check('timeout-target-other', true)
   assert.equal(h.byId('timeouts-save').props.disabled, true, 'nothing changed, no copy-all')
   h.input('delegate-total-minutes', '21')
   assert.match(text(h.byId('timeout-section-summary')), /바뀐 값만\(일반 위임\)/)
@@ -449,7 +449,7 @@ test('partial: a time-limit save sends only the changed field to each target; co
   assert.equal(body.save_scope, 'timeouts')
   assert.deepEqual(Object.keys(body.routing), ['enabled'])
   assert.deepEqual(body.timeout_updates.map(update => [update.profile, Object.keys(update).sort()]), [
-    ['claire', ['delegate_total_seconds', 'expected_revision', 'profile']],
+    ['caseqa', ['delegate_total_seconds', 'expected_revision', 'profile']],
     ['other', ['delegate_total_seconds', 'expected_revision', 'profile']]])
   assert.ok(body.timeout_updates.every(update => update.delegate_total_seconds === 1260))
   const g = harness(data)

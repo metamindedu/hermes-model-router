@@ -6,12 +6,12 @@ const source = readFileSync(new URL('../desktop/plugin.js', import.meta.url), 'u
 function load(overrides = {}) {
   const params = {}
   for (const m of source.matchAll(/import\s*\{([\s\S]*?)\}\s*from\s*['"][^'"]+['"]/g)) for (const name of m[1].split(',').map(x => x.trim()).filter(Boolean)) params[name] = name
-  const state = Object.fromEntries(Object.entries({ connectionId: 'owner', profile: 'claire', activeSessionId: 'parent', gateway: 'open' }).map(([key, value]) => [key, { get: () => value }]))
+  const state = Object.fromEntries(Object.entries({ connectionId: 'owner', profile: 'caseqa', activeSessionId: 'parent', gateway: 'open' }).map(([key, value]) => [key, { get: () => value }]))
   const subscriptions = [], effects = [], reads = [], rows = []
   let queryOptions
   const host = { state, profileRoutes: async () => [route()], requestProfile: async () => { throw Error('unexpected request') }, onEvent(type, callback) { const item = { type, callback, disposed: false }; subscriptions.push(item); return () => { item.disposed = true } } }
   const jsx = (type, props = {}, key) => ({ type, props, key })
-  const query = { isPending: false, isError: false, isFetching: false, data: { scope_key: '["owner","claire","parent"]', observation_generation: 1, observation_lifetime: 'leaf-fixture', observation_epoch: 1, available: true, rows }, refetch: async () => { reads.push('refresh') } }
+  const query = { isPending: false, isError: false, isFetching: false, data: { scope_key: '["owner","caseqa","parent"]', observation_generation: 1, observation_lifetime: 'leaf-fixture', observation_epoch: 1, available: true, rows }, refetch: async () => { reads.push('refresh') } }
   Object.assign(params, { DesktopSDK: { COMPOSER_AREAS: { top: 'composer.top' } }, host, jsx, jsxs: jsx,
     useState: value => [value, () => {}], useRef: value => ({ current: value }), useEffect: effect => effects.push(effect),
     useQuery: options => { queryOptions = options; return query }, useValue: atom => atom.get(), ...overrides })
@@ -24,26 +24,26 @@ function load(overrides = {}) {
     current: selected => api.executionScopeKey(selected) === api.executionScopeKey(api.executionScopeFromState(host.state)) }
   return { ...api, ExecutionPanel: props => api.ExecutionPanel({ ...props, observer }), host, query, rows, subscriptions, effects, reads, options: () => queryOptions }
 }
-const scope = () => ({ connectionId: 'owner', profile: 'claire', sessionId: 'parent' })
-const route = () => ({ mode: 'local', connectionId: 'owner', profile: 'claire', targetProfile: 'claire' })
+const scope = () => ({ connectionId: 'owner', profile: 'caseqa', sessionId: 'parent' })
+const route = () => ({ mode: 'local', connectionId: 'owner', profile: 'caseqa', targetProfile: 'caseqa' })
 const unknown = () => ({ kind: 'unknown', profile: null, slot: null, evidence: 'unknown' })
 const row = (id = 'call:0') => ({ id, execution_mode: 'native', conversation_id: 'parent', parent_session_id: 'segment', task_index: 0, subagent_id: 'sa-0-native', delegation_id: 'deleg-native',
-  requested: { kind: 'profile', profile: 'wallace', purpose: null, slot: null }, observed: unknown(), status: 'dispatched', updated_at: 1 })
-const snapshot = () => ({ schema: 1, supported: true, origin_profile: 'claire', conversation_id: 'parent', rows: [row()] })
+  requested: { kind: 'profile', profile: 'worklab', purpose: null, slot: null }, observed: unknown(), status: 'dispatched', updated_at: 1 })
+const snapshot = () => ({ schema: 1, supported: true, origin_profile: 'caseqa', conversation_id: 'parent', rows: [row()] })
 const text = node => typeof node === 'string' ? node : Array.isArray(node) ? node.map(text).join(' ') : node?.props ? text(node.props.children) : ''
 function* walk(node) { if (Array.isArray(node)) { for (const child of node) yield* walk(child) } else if (node && typeof node === 'object') { yield node; yield* walk(node.props?.children) } }
 
 test('execution scope is the literal connection/profile/session tuple, never a bare id', () => {
   const api = load()
-  assert.equal(api.executionScopeKey(scope()), '["owner","claire","parent"]')
-  for (const bad of [null, {}, { ...scope(), connectionId: '' }, { ...scope(), sessionId: ' parent' }, { ...scope(), profile: 'claire\n' }]) assert.equal(api.executionScopeKey(bad), null)
+  assert.equal(api.executionScopeKey(scope()), '["owner","caseqa","parent"]')
+  for (const bad of [null, {}, { ...scope(), connectionId: '' }, { ...scope(), sessionId: ' parent' }, { ...scope(), profile: 'caseqa\n' }]) assert.equal(api.executionScopeKey(bad), null)
   assert.notEqual(api.executionScopeKey(scope()), api.executionScopeKey({ ...scope(), connectionId: 'other' }))
 })
 test('focused owner beats the ambient gateway and unresolved focus never falls back', () => {
   const api = load()
-  api.host.state.focusedSessionOwner = { get: () => ({ connectionId: 'remote-other', profile: 'wallace' }) }
+  api.host.state.focusedSessionOwner = { get: () => ({ connectionId: 'remote-other', profile: 'worklab' }) }
   api.host.state.focusedSessionId = { get: () => 'focused-parent' }
-  assert.deepEqual(api.executionScopeFromState(api.host.state), { connectionId: 'remote-other', profile: 'wallace', sessionId: 'focused-parent' })
+  assert.deepEqual(api.executionScopeFromState(api.host.state), { connectionId: 'remote-other', profile: 'worklab', sessionId: 'focused-parent' })
   api.host.state.focusedSessionOwner = { get: () => null }
   assert.equal(api.executionScopeKey(api.executionScopeFromState(api.host.state)), null)
 })
@@ -53,7 +53,7 @@ test('route selection retains exact SDK descriptor and refuses absent/ambiguous 
   assert.deepEqual(api.selectExecutionRoute([{ ...exact, mode: 'remote' }], scope()), { ...exact, mode: 'remote' })
   assert.equal(api.selectExecutionRoute([exact, exact], scope()), null)
   assert.equal(api.selectExecutionRoute([{ ...exact, connectionId: 'other' }], scope()), null)
-  assert.equal(api.selectExecutionRoute([{ ...exact, targetProfile: '../wallace' }], scope()), null)
+  assert.equal(api.selectExecutionRoute([{ ...exact, targetProfile: '../worklab' }], scope()), null)
 })
 test('composer strip orders running work first and summarises counts with slot and model', () => {
   const api = load(), now = Date.now() / 1000
@@ -83,7 +83,7 @@ test('composer strip orders running work first and summarises counts with slot a
   // Gaps, conflicts and stops are never counted as completed.
   const mixed = [rows[0], model('gap', 'unknown', { observation_gap: true }), model('stop', 'cancelled'), model('int', 'interrupted'), model('t', 'timeout')]
   assert.match(text(api.ExecutionStrip({ rows: mixed }).props.children[0]), /서브에이전트 · 완료 1 · 오류 1 · 중단 2 · 미확인 1/)
-  const job = { id: 'j', target_profile: 'wallace', status: 'completed', created_at: now - 50, updated_at: now - 1 }
+  const job = { id: 'j', target_profile: 'worklab', status: 'completed', created_at: now - 50, updated_at: now - 1 }
   const gatewayRow = api.profileJobExecutionRow(job)
   assert.deepEqual([gatewayRow.started_at, gatewayRow.updated_at], [now - 50, now - 1])
   assert.equal(api.sortExecutionRows([rows[3], gatewayRow])[0].id, 'gateway:j', 'a newer finished gateway job sorts first')
@@ -97,10 +97,10 @@ test('model and profile badges do not promote requests into verified runtime ide
   assert.equal(api.executionLabel(api.executionIdentity({ kind: 'model', slot: 'code-simple' })), '모델 · 코드 · 간단')
   assert.equal(api.executionIdentity({ kind: 'model', slot: '../x' }).slot, null)
   assert.equal(api.executionLabel({ kind: 'model', slot: '../x' }), '모델 · 슬롯 미확인')
-  assert.equal(api.executionLabel({ kind: 'profile', profile: 'wallace' }), '프로필 · wallace')
+  assert.equal(api.executionLabel({ kind: 'profile', profile: 'worklab' }), '프로필 · worklab')
   assert.equal(api.executionIdentity({ kind: 'model', slot: 'design' }).evidence, 'unknown')
-  assert.deepEqual(api.executionIdentity({ kind: 'profile', profile: '../wallace' }), unknown())
-  assert.deepEqual(api.executionIdentity({ kind: 'model', profile: 'wallace', slot: 'design' }), unknown(), 'a model run names no profile')
+  assert.deepEqual(api.executionIdentity({ kind: 'profile', profile: '../worklab' }), unknown())
+  assert.deepEqual(api.executionIdentity({ kind: 'model', profile: 'worklab', slot: 'design' }), unknown(), 'a model run names no profile')
   assert.deepEqual(api.executionIdentity({ kind: 'model', slot: 'design', evidence: 'response_verified' }), { kind: 'model', profile: null, slot: 'design', evidence: 'unknown' })
 })
 test('split units correlate live call IDs without duplicate cards or suffix inference', () => {
@@ -114,48 +114,48 @@ test('split units correlate live call IDs without duplicate cards or suffix infe
     {subagent_id:'sa-0-native',delegation_id:'call-wide',status:'running'},
     {subagent_id:'sa-1-native',delegation_id:'call-wide',status:'running'}
   ]}
-  const cards = api.mergeExecutionRows(data, live, 'claire')
+  const cards = api.mergeExecutionRows(data, live, 'caseqa')
   assert.equal(cards.length,2)
   assert.deepEqual(cards.map(c=>c.status),['running','running'])
   assert.deepEqual(cards.map(c=>c.async_unit_id),['opaque-unit-z','opaque-unit-a'])
-  assert.equal(cards[0].requested.profile,'wallace'); assert.equal(cards[1].requested.slot,'design')
+  assert.equal(cards[0].requested.profile,'worklab'); assert.equal(cards[1].requested.slot,'design')
   assert.ok(cards.every(c=>c.native_call_delegation_id==='call-wide' && c.observed.kind==='unknown'))
   data.rows[0].status='completed'
-  assert.equal(api.mergeExecutionRows(data,live,'claire').length,2,'late live row must not duplicate a settled child')
+  assert.equal(api.mergeExecutionRows(data,live,'caseqa').length,2,'late live row must not duplicate a settled child')
 })
 test('invalid explicit call/unit metadata cannot borrow legacy unit-as-call matching', () => {
   const api=load(), live={subagents:[{subagent_id:'sa-0-native',delegation_id:'deleg-native',status:'running'}]}
   for(const extra of [{native_call_delegation_id:null},{native_call_delegation_id:'other-call'},
       {native_call_delegation_id:'deleg-native',async_unit_id:'different-unit'}]){
     const data=snapshot(); Object.assign(data.rows[0],extra)
-    const cards=api.mergeExecutionRows(data,live,'claire')
+    const cards=api.mergeExecutionRows(data,live,'caseqa')
     assert.equal(cards[0].status,'unknown'); assert.equal(cards[0].model,null)
   }
 })
 test('live native metadata is correlated by BOTH exact subagent and delegation id', () => {
   const api = load(), data = snapshot()
-  const rows = api.mergeExecutionRows(data, { subagents: [{ subagent_id: 'sa-0-native', delegation_id: 'deleg-native', status: 'running', model: 'native-model' }] }, 'claire')
+  const rows = api.mergeExecutionRows(data, { subagents: [{ subagent_id: 'sa-0-native', delegation_id: 'deleg-native', status: 'running', model: 'native-model' }] }, 'caseqa')
   assert.equal(rows.length, 1); assert.equal(rows[0].status, 'running'); assert.equal(rows[0].model, 'native-model')
-  assert.equal(rows[0].observed.kind, 'unknown'); assert.equal(rows[0].requested.profile, 'wallace')
-  const foreign = api.mergeExecutionRows(data, { subagents: [{ subagent_id: 'sa-0-native', delegation_id: 'other-generation', status: 'running', model: 'other-model' }] }, 'claire')
+  assert.equal(rows[0].observed.kind, 'unknown'); assert.equal(rows[0].requested.profile, 'worklab')
+  const foreign = api.mergeExecutionRows(data, { subagents: [{ subagent_id: 'sa-0-native', delegation_id: 'other-generation', status: 'running', model: 'other-model' }] }, 'caseqa')
   assert.equal(foreign.length, 2); assert.equal(foreign[0].model, null); assert.equal(foreign[1].observed.kind, 'unknown')
 })
 test('missing live record never implies success and unrelated goals/models do not supply identity', () => {
   const api = load()
-  const rows = api.mergeExecutionRows(snapshot(), { subagents: [{ subagent_id: 'another', goal: 'same goal', model: 'identical-model', status: 'running' }] }, 'claire')
+  const rows = api.mergeExecutionRows(snapshot(), { subagents: [{ subagent_id: 'another', goal: 'same goal', model: 'identical-model', status: 'running' }] }, 'caseqa')
   assert.equal(rows[0].status, 'unknown'); assert.equal(rows[0].last_status, 'dispatched'); assert.equal(rows[1].requested.kind, 'unknown')
 })
 test('foreign-profile metadata and malformed identifiers are not projected', () => {
   const api = load(), data = snapshot()
-  assert.deepEqual(api.mergeExecutionRows(data, null, 'wallace'), [])
+  assert.deepEqual(api.mergeExecutionRows(data, null, 'worklab'), [])
   data.rows.push({ ...row('bad'), parent_session_id: '../\nsecret' }, { ...row('bad2'), task_index: -1 }, { ...row('bad3'), execution_mode: 'full' })
-  assert.equal(api.mergeExecutionRows(data, null, 'claire').length, 1)
+  assert.equal(api.mergeExecutionRows(data, null, 'caseqa').length, 1)
 })
 test('runtime identity and response verification remain distinct in actual row output', () => {
   const api = load(), requested = row()
   const pending = text(api.ExecutionRow({ row: { ...requested, model: 'reported-model' } }))
-  assert.match(pending, /프로필 · wallace/); assert.match(pending, /슬롯과 프로필은 요청 기준/)
-  const actual = { ...requested, observed: { kind: 'profile', slot: null, profile: 'wallace', evidence: 'runtime_reported' } }
+  assert.match(pending, /프로필 · worklab/); assert.match(pending, /슬롯과 프로필은 요청 기준/)
+  const actual = { ...requested, observed: { kind: 'profile', slot: null, profile: 'worklab', evidence: 'runtime_reported' } }
   const output = text(api.ExecutionRow({ row: actual }))
   assert.match(output, /런타임 보고/); assert.match(output, /개별 API 응답/); assert.match(output, /네이티브/)
   assert.doesNotMatch(output, /검증 완료|전체 프로필/)
@@ -168,31 +168,31 @@ test('runtime identity and response verification remain distinct in actual row o
 test('model and provider stay one pair from one source; the roster model is never labelled as an API report', () => {
   const api = load(), live = status => ({ subagents: [{ subagent_id: 'sa-0-native', delegation_id: 'deleg-native', status, model: 'primary-model' }] })
   const data = snapshot(); data.rows[0] = { ...data.rows[0], status: 'running', model: 'spare-model', provider: 'spare-provider' }
-  const [hooked] = api.mergeExecutionRows(data, live('running'), 'claire')
+  const [hooked] = api.mergeExecutionRows(data, live('running'), 'caseqa')
   assert.deepEqual([hooked.model, hooked.provider, hooked.model_source], ['spare-model', 'spare-provider', 'api'])
   const queued = snapshot(); queued.rows[0] = { ...queued.rows[0], status: 'queued' }
-  const [rosterOnly] = api.mergeExecutionRows(queued, live('queued'), 'claire')
+  const [rosterOnly] = api.mergeExecutionRows(queued, live('queued'), 'caseqa')
   assert.deepEqual([rosterOnly.model, rosterOnly.provider, rosterOnly.model_source], ['primary-model', null, 'roster'])
   const output = text(api.ExecutionLine({ row: rosterOnly }))
   assert.match(output, /primary-model \(시작 시 배정/); assert.doesNotMatch(output, /API 호출 기준/)
   const routed = snapshot(); routed.rows[0] = { ...routed.rows[0], observed: { kind: 'model', slot: 'code-simple', profile: null, model: 'route-model', provider: 'route-provider', evidence: 'runtime_reported' } }
-  assert.deepEqual(api.mergeExecutionRows(routed, live('running'), 'claire').map(item => [item.model, item.provider, item.model_source])[0], ['route-model', 'route-provider', 'route'])
+  assert.deepEqual(api.mergeExecutionRows(routed, live('running'), 'caseqa').map(item => [item.model, item.provider, item.model_source])[0], ['route-model', 'route-provider', 'route'])
 })
 test('a completed profile delegation shows its stored route report instead of 모델 보고 없음', () => {
   // The origin's API hooks never see a profile-routed child's calls and the live roster is gone
   // after completion; the backend fills observed from the stored delegation route report.
   const api = load(), data = snapshot()
   data.rows[0] = { ...data.rows[0], status: 'completed', duration_seconds: 144,
-    observed: { kind: 'profile', slot: null, profile: 'wallace', backend: 'model-router-auto',
+    observed: { kind: 'profile', slot: null, profile: 'worklab', backend: 'model-router-auto',
       model: 'qwen/qwen4-max:free', provider: 'nous', evidence: 'runtime_reported' } }
-  const [merged] = api.mergeExecutionRows(data, { subagents: [] }, 'claire')
+  const [merged] = api.mergeExecutionRows(data, { subagents: [] }, 'caseqa')
   assert.deepEqual([merged.model, merged.provider, merged.model_source], ['qwen/qwen4-max:free', 'nous', 'route'])
   assert.equal(merged.status, 'completed')
   const line = text(api.ExecutionLine({ row: merged }))
-  assert.match(line, /완료 프로필 · wallace qwen\/qwen4-max:free 2분 24초/)
+  assert.match(line, /완료 프로필 · worklab qwen\/qwen4-max:free 2분 24초/)
   assert.match(line, /실행: qwen\/qwen4-max:free · nous \(런타임 보고\)/)
   assert.doesNotMatch(line, /모델 보고 없음|아직 API 호출 보고 없음/)
-  assert.match(text(api.ExecutionStrip({ rows: [merged] }).props.children[0]), /프로필 · wallace · qwen\/qwen4-max:free · 완료 2분 24초/)
+  assert.match(text(api.ExecutionStrip({ rows: [merged] }).props.children[0]), /프로필 · worklab · qwen\/qwen4-max:free · 완료 2분 24초/)
   const panel = text(api.ExecutionRow({ row: merged }))
   assert.match(panel, /실행 모델: qwen\/qwen4-max:free · nous/); assert.match(panel, /런타임 보고/)
   // Replay counters coexist with the stored route report (the screenshot's 11 calls / token total).
@@ -201,7 +201,7 @@ test('a completed profile delegation shows its stored route report instead of �
   assert.match(counted, /모델 호출 11회/); assert.match(counted, /토큰 32만 \(완료 보고 기준\)/)
   assert.match(counted, /qwen\/qwen4-max:free · nous \(런타임 보고\)/)
   // Without the stored report the honest placeholder stays (running or unsupported origins).
-  const bare = api.mergeExecutionRows(snapshot(), { subagents: [] }, 'claire')[0]
+  const bare = api.mergeExecutionRows(snapshot(), { subagents: [] }, 'caseqa')[0]
   assert.match(text(api.ExecutionLine({ row: { ...bare, status: 'completed' } })), /모델 보고 없음/)
 })
 test('a whole-call refused request is settled as 오류, never counted as 실행 중', () => {
@@ -209,7 +209,7 @@ test('a whole-call refused request is settled as 오류, never counted as 실행
   // count it as a failed row, not leave a phantom active request running forever.
   const api = load(), data = snapshot()
   data.rows[0] = { ...data.rows[0], status: 'error' }
-  const [merged] = api.mergeExecutionRows(data, { subagents: [] }, 'claire')
+  const [merged] = api.mergeExecutionRows(data, { subagents: [] }, 'caseqa')
   assert.equal(merged.status, 'error')
   const summary = text(api.ExecutionStrip({ rows: [merged] }).props.children[0])
   assert.match(summary, /서브에이전트 · 오류 1/)
@@ -217,7 +217,7 @@ test('a whole-call refused request is settled as 오류, never counted as 실행
   assert.match(text(api.ExecutionLine({ row: merged })), /오류/)
   // A still-requested row IS active (the pre-refusal state), proving the count tracks status.
   const pending = snapshot(); pending.rows[0] = { ...pending.rows[0], status: 'requested' }
-  const [requested] = api.mergeExecutionRows(pending, { subagents: [] }, 'claire')
+  const [requested] = api.mergeExecutionRows(pending, { subagents: [] }, 'caseqa')
   assert.equal(requested.status, 'requested')
   assert.match(text(api.ExecutionStrip({ rows: [requested] }).props.children[0]), /실행 중 1/)
 })
@@ -225,7 +225,7 @@ test('a spare-model switch names the model that ran and the routed model it repl
   const api = load()
   const data = snapshot(); data.rows[0] = { ...data.rows[0], requested: { kind: 'model', profile: null, purpose: 'testing', slot: 'code-simple' }, status: 'running',
     model: 'gemini-4-hydrogen', provider: 'gemini', models: [{ model: 'gpt-6.1-terra', provider: 'openai-codex' }, { model: 'gemini-4-hydrogen', provider: 'gemini' }, { model: '../bad', provider: 'x' }] }
-  const [row] = api.mergeExecutionRows(data, { subagents: [] }, 'claire')
+  const [row] = api.mergeExecutionRows(data, { subagents: [] }, 'caseqa')
   assert.equal(row.models.length, 2, 'unsafe pairs are dropped')
   assert.equal(api.executionSpare(row).changed, true)
   const line = text(api.ExecutionLine({ row }))
@@ -277,11 +277,11 @@ test('composer strip mode: focused chat, primary own session while a tile is foc
 test('primary owner proof comes only from the host focused-owner projection of that exact session', () => {
   const api = load()
   const atom = value => ({ get: () => value, listen: () => () => {} })
-  const state = ({ focused = 'rp', focusedStored = 'P', active = 'rp', owner = { connectionId: 'local', profile: 'claire' } } = {}) =>
+  const state = ({ focused = 'rp', focusedStored = 'P', active = 'rp', owner = { connectionId: 'local', profile: 'caseqa' } } = {}) =>
     ({ focusedSessionId: atom(focused), focusedStoredSessionId: atom(focusedStored), activeSessionId: atom(active), focusedSessionOwner: atom(owner),
       profile: atom('ambient-profile'), connectionId: atom('ambient-connection') })
   const binding = { runtime: 'rp', stored: 'P' }
-  assert.deepEqual(api.executionPrimaryProof(state(), binding), { runtime: 'rp', stored: 'P', connectionId: 'local', profile: 'claire' })
+  assert.deepEqual(api.executionPrimaryProof(state(), binding), { runtime: 'rp', stored: 'P', connectionId: 'local', profile: 'caseqa' })
   // The ambient profile/connection never supply the owner.
   assert.equal(api.executionPrimaryProof(state({ owner: null }), binding), null, 'unresolved focused owner → no proof')
   assert.equal(api.executionPrimaryProof(state({ focused: 'rb' }), binding), null, 'primary not focused → no proof')
@@ -294,7 +294,7 @@ test('primary owner proof comes only from the host focused-owner projection of t
   assert.equal(api.executionPrimaryProof(state(), null), null)
   const proof = api.executionPrimaryProof(state(), binding)
   // The scope exists only while another chat holds focus and the primary runtime is unchanged.
-  assert.deepEqual(api.executionPrimaryScope(state({ focused: 'rb', focusedStored: 'B' }), proof), { connectionId: 'local', profile: 'claire', sessionId: 'rp' })
+  assert.deepEqual(api.executionPrimaryScope(state({ focused: 'rb', focusedStored: 'B' }), proof), { connectionId: 'local', profile: 'caseqa', sessionId: 'rp' })
   assert.equal(api.executionPrimaryScope(state(), proof), null, 'primary focused → the focused owner governs')
   assert.equal(api.executionPrimaryScope(state({ focused: null }), proof), null)
   assert.equal(api.executionPrimaryScope(state({ focused: 'rb', active: 'rn' }), proof), null, 'primary navigated → old proof is void')
@@ -302,8 +302,8 @@ test('primary owner proof comes only from the host focused-owner projection of t
 })
 
 test('full-profile job controls and the profile-job guide stay reachable from the composer strip', () => {
-  const api = load(), job = { id: 'job-1', target_profile: 'wallace', status: 'running' }
-  const rows = [{ id: 'gateway:job-1', execution_mode: 'gateway', requested: { kind: 'profile', profile: 'wallace', purpose: null, slot: null }, observed: unknown(), status: 'running', job }, row()]
+  const api = load(), job = { id: 'job-1', target_profile: 'worklab', status: 'running' }
+  const rows = [{ id: 'gateway:job-1', execution_mode: 'gateway', requested: { kind: 'profile', profile: 'worklab', purpose: null, slot: null }, observed: unknown(), status: 'running', job }, row()]
   const panel = []
   const closed = api.ExecutionStrip({ rows, jobsPanel: () => { panel.push(1); return null } })
   assert.ok(!closed.props.children[1].props.children.some(item => /전체 프로필 작업/.test(item?.props?.label || '')), 'a closed strip does not mount the guide')
@@ -339,7 +339,7 @@ test('owner changed after RPC or snapshot error never supplies another conversat
 })
 test('a foreign backend snapshot is unavailable rather than silently queried elsewhere', async () => {
   const api = load(), calls = []
-  const reply = await api.readExecutionSnapshot({ profileRoutes: async () => [route()], requestProfile: async (r, method) => { calls.push(r); return { ...snapshot(), origin_profile: 'wallace' } } }, scope())
+  const reply = await api.readExecutionSnapshot({ profileRoutes: async () => [route()], requestProfile: async (r, method) => { calls.push(r); return { ...snapshot(), origin_profile: 'worklab' } } }, scope())
   assert.equal(reply.available, false); assert.deepEqual(reply.rows, []); assert.equal(calls.length, 3)
 })
 test('registration contributes the compact composer and no layout pane, without reads/writes', () => {
@@ -363,7 +363,7 @@ test('compact and panel share a cache key, bounded query polling and lifecycle-o
   assert.deepEqual(api.reads, ['refresh']); dispose(); assert.equal(api.subscriptions.every(item => item.disposed), true)
 })
 test('previous-scope cached data is hidden immediately and empty/new sessions do not query', () => {
-  const api = load(); api.query.data = { ...api.query.data, scope_key: '["other","claire","parent"]', rows: [{ ...row(), requested: { kind: 'profile', profile: 'secret-profile' } }] }
+  const api = load(); api.query.data = { ...api.query.data, scope_key: '["other","caseqa","parent"]', rows: [{ ...row(), requested: { kind: 'profile', profile: 'secret-profile' } }] }
   assert.doesNotMatch(text(api.ExecutionPanel({})), /secret-profile/)
   api.host.state.activeSessionId = { get: () => null }; assert.match(text(api.ExecutionPanel({})), /대화를 선택/); assert.equal(api.options().enabled, false)
 })
@@ -378,9 +378,9 @@ test('terminal hook snapshot survives live roster removal and stale running fram
   const api = load()
   for (const status of ['completed', 'failed', 'error', 'interrupted', 'cancelled', 'timeout']) {
     const data = snapshot(); Object.assign(data.rows[0], { status, model: 'settled-model', duration_seconds: 65 })
-    assert.equal(api.mergeExecutionRows(data, { subagents: [] }, 'claire')[0].status, status)
+    assert.equal(api.mergeExecutionRows(data, { subagents: [] }, 'caseqa')[0].status, status)
     const late = { subagents: [{ subagent_id: 'sa-0-native', delegation_id: 'deleg-native', status: 'running', model: 'stale-model' }] }
-    const projected = api.mergeExecutionRows(data, late, 'claire')[0]
+    const projected = api.mergeExecutionRows(data, late, 'caseqa')[0]
     assert.equal(projected.status, status); assert.equal(projected.model, 'settled-model')
     assert.equal(projected.observation_gap, false)
   }
@@ -391,7 +391,7 @@ test('native snapshot fields reach the card without admitting goal, arguments or
     model: 'vendor/model', tool_count: 7, last_tool: 'read_file', started_at: Date.now() / 1000 - 70,
     goal: 'PRIVATE_GOAL', args: 'PRIVATE_ARGUMENTS', thinking: 'PRIVATE_THINKING' }
   Object.assign(data.rows[0], { api_call_count: 3, activity_at: Date.now() / 1000, provider: 'provider' })
-  const projected = api.mergeExecutionRows(data, { subagents: [runtime] }, 'claire')[0]
+  const projected = api.mergeExecutionRows(data, { subagents: [runtime] }, 'caseqa')[0]
   assert.equal(projected.tool_count, 7); assert.equal(projected.last_tool, 'read_file')
   assert.equal(projected.child_session_id, 'child-stored'); assert.equal(projected.api_call_count, 3)
   const rendered = text(api.ExecutionRow({ row: projected }))
@@ -404,7 +404,7 @@ test('invalid activity fields and tool argument strings are omitted rather than 
   const api = load(), data = snapshot()
   Object.assign(data.rows[0], { status: 'completed', tool_count: -1, api_call_count: true, last_tool: 'terminal(password=PRIVATE)',
     started_at: Infinity, activity_at: Infinity, duration_seconds: NaN })
-  const projected = api.mergeExecutionRows(data, { subagents: [] }, 'claire')[0]
+  const projected = api.mergeExecutionRows(data, { subagents: [] }, 'caseqa')[0]
   assert.equal(projected.tool_count, null); assert.equal(projected.api_call_count, null); assert.equal(projected.last_tool, null)
   assert.equal(projected.started_at, null); assert.equal(projected.activity_at, null); assert.equal(projected.duration_seconds, null)
   assert.doesNotMatch(text(api.ExecutionRow({ row: projected })), /PRIVATE|Infinity|NaN|모델 호출 \d+회|도구 -/)
@@ -412,27 +412,27 @@ test('invalid activity fields and tool argument strings are omitted rather than 
   assert.match(text(api.ExecutionRow({ row: projected })), /모델 호출 횟수 미관찰/)
 })
 test('absence displays an observation gap, never an eternal dispatched or fabricated success', () => {
-  const api = load(), projected = api.mergeExecutionRows(snapshot(), { subagents: [] }, 'claire')[0]
+  const api = load(), projected = api.mergeExecutionRows(snapshot(), { subagents: [] }, 'caseqa')[0]
   assert.equal(projected.status, 'unknown'); assert.equal(projected.observation_gap, true)
   const rendered = text(api.ExecutionRow({ row: projected }))
   assert.match(rendered, /상태 미확인/); assert.match(rendered, /완료로 판단하지/); assert.match(rendered, /최근 관찰 상태: 위임 접수/)
-  assert.equal(api.mergeExecutionRows(snapshot(), null, 'claire')[0].status, 'dispatched', 'failed live read is not an empty successful roster')
+  assert.equal(api.mergeExecutionRows(snapshot(), null, 'caseqa')[0].status, 'dispatched', 'failed live read is not an empty successful roster')
 })
 test('queued snapshot without live evidence is a gap, not an eternal waiting claim', () => {
   const api = load(), data = snapshot(); data.rows[0].status = 'queued'
-  const absent = api.mergeExecutionRows(data, { subagents: [] }, 'claire')[0]
+  const absent = api.mergeExecutionRows(data, { subagents: [] }, 'caseqa')[0]
   assert.equal(absent.status, 'unknown'); assert.equal(absent.last_status, 'queued'); assert.equal(absent.observation_gap, true)
   const present = {subagents:[{subagent_id:'sa-0-native',delegation_id:'deleg-native',status:'queued'}]}
-  assert.equal(api.mergeExecutionRows(data, present, 'claire')[0].status, 'queued')
+  assert.equal(api.mergeExecutionRows(data, present, 'caseqa')[0].status, 'queued')
 })
 test('compacted child session is accepted only within the exact native execution IDs', () => {
   const api = load(), data = snapshot(); data.rows[0].child_session_id = 'original-child'
   const live = { subagents: [{ subagent_id: 'sa-0-native', delegation_id: 'deleg-native', child_session_id: 'compacted-child', status: 'running', last_tool: 'read_file', model: 'live-model' }] }
-  const projected = api.mergeExecutionRows(data, live, 'claire')[0]
+  const projected = api.mergeExecutionRows(data, live, 'caseqa')[0]
   assert.equal(projected.status, 'running'); assert.equal(projected.model, 'live-model'); assert.equal(projected.last_tool, 'read_file')
   assert.equal(projected.child_session_id, 'compacted-child')
   live.subagents[0].delegation_id = 'other-execution'
-  assert.equal(api.mergeExecutionRows(data, live, 'claire')[0].status, 'unknown')
+  assert.equal(api.mergeExecutionRows(data, live, 'caseqa')[0].status, 'unknown')
 })
 test('current dotted native events invalidate reads, but event payloads never supply row state', async () => {
   const api = load(); api.ExecutionPanel({ compact: true }); const dispose = api.effects[0]()
@@ -503,13 +503,13 @@ test('explicit per-child terminal precedes sibling join and survives stale runni
   const data=snapshot(); data.rows.push({...row('call:1'),task_index:1,subagent_id:'sa-1-native'})
   const live={subagents:[{subagent_id:'sa-0-native',delegation_id:'deleg-native',status:'running',child_session_id:'rotated-physical'},
     {subagent_id:'sa-1-native',delegation_id:'deleg-native',status:'running'}]}
-  const rows=api.overlayExecutionReplay(api.mergeExecutionRows(data,live,'claire'),store.snapshot(scope()),scope())
+  const rows=api.overlayExecutionReplay(api.mergeExecutionRows(data,live,'caseqa'),store.snapshot(scope()),scope())
   assert.deepEqual(rows.map(value=>value.status),['failed','running'])
   assert.equal(rows[0].child_session_id,'rotated-physical','event locator is not proven current physical ID')
-  assert.equal(rows[0].observed.kind,'unknown'); assert.equal(rows[0].requested.profile,'wallace')
+  assert.equal(rows[0].observed.kind,'unknown'); assert.equal(rows[0].requested.profile,'worklab')
   const next=replayFrame(2,{},'subagent.start')
   store.accept(scope(),store.cursor(scope()),replayReply([next],2),101)
-  const settled=api.overlayExecutionReplay(api.mergeExecutionRows(snapshot(),{subagents:[]},'claire'),store.snapshot(scope()),scope())[0]
+  const settled=api.overlayExecutionReplay(api.mergeExecutionRows(snapshot(),{subagents:[]},'caseqa'),store.snapshot(scope()),scope())[0]
   assert.equal(settled.status,'failed'); assert.equal(settled.tool_count,3); assert.equal(settled.observation_gap,false)
 })
 test('pre-post terminal stays pending until exact dispatch row; split units do not infer a suffix', () => {
@@ -517,7 +517,7 @@ test('pre-post terminal stays pending until exact dispatch row; split units do n
   store.accept(scope(),token,replayReply([replayFrame(1,{delegation_id:'actual-call'})]))
   assert.deepEqual(api.overlayExecutionReplay([],store.snapshot(scope()),scope()),[])
   const data=snapshot(); Object.assign(data.rows[0],{delegation_id:'opaque-unit',async_unit_id:'opaque-unit',native_call_delegation_id:'actual-call'})
-  const rows=api.mergeExecutionRows(data,{subagents:[]},'claire')
+  const rows=api.mergeExecutionRows(data,{subagents:[]},'caseqa')
   assert.equal(api.overlayExecutionReplay(rows,store.snapshot(scope()),scope())[0].status,'completed')
   for(const change of [{task_index:1},{subagent_id:'sa-other'},{native_call_delegation_id:'other-call'},
     {native_call_delegation_id:'actual-call',async_unit_id:'not-the-unit'}]) {
@@ -543,7 +543,7 @@ test('conflicting explicit terminal is unknown; failed/error aliases are not a c
   store.accept(scope(),store.cursor(scope()),replayReply([replayFrame(2,{status:'error'})],2))
   assert.equal(store.snapshot(scope()).records[0].terminal_conflict,false)
   store.accept(scope(),store.cursor(scope()),replayReply([replayFrame(3,{status:'completed'})],3))
-  const rows=api.mergeExecutionRows(snapshot(),{subagents:[]},'claire')
+  const rows=api.mergeExecutionRows(snapshot(),{subagents:[]},'caseqa')
   const result=api.overlayExecutionReplay(rows,store.snapshot(scope()),scope())[0]
   assert.equal(result.status,'unknown'); assert.equal(result.terminal_conflict,true)
   const other=api.createExecutionReplayStore(); bootReplay(api,other)
@@ -569,7 +569,7 @@ test('scope/revision fences reject foreign source/profile/session, stale replies
   const old=store.cursor(scope())
   store.accept(scope(),old,replayReply([replayFrame(1)]))
   assert.equal(store.accept(scope(),old,replayReply([replayFrame(1)])).accepted,false)
-  const rows=api.mergeExecutionRows(snapshot(),{subagents:[]},'claire')
+  const rows=api.mergeExecutionRows(snapshot(),{subagents:[]},'caseqa')
   for(const selected of [{...scope(),connectionId:'foreign'}, {...scope(),profile:'foreign'}, {...scope(),sessionId:'foreign'}]) {
     assert.equal(api.overlayExecutionReplay(rows,store.snapshot(scope()),selected),rows)
     assert.equal(store.snapshot(selected),null)
@@ -608,14 +608,14 @@ test('each execution shows its token total on the line and the breakdown in the 
     ['0', '999', '1.2천', '9.9천', '1만', '1.2만', '9.9만', '10만', '55만', '9999만', '1억', '1.2억'])
   const data = snapshot(); data.rows[0] = { ...data.rows[0], status: 'completed', tool_count: 16,
     tokens: { input: 121159, cache_read: 427648, cache_write: 0, output: 2693 } }
-  const [row] = api.mergeExecutionRows(data, { subagents: [] }, 'claire')
+  const [row] = api.mergeExecutionRows(data, { subagents: [] }, 'caseqa')
   assert.equal(api.executionTokenTotal(row), 551500)
   const line = text(api.ExecutionLine({ row }))
   assert.match(line, /도구 16회 · 토큰 55만/)
   assert.match(line, /토큰 55만: 입력 12만 · 캐시 읽기 43만 · 출력 2.7천/)
   assert.doesNotMatch(line, /캐시 쓰기/, 'zero cache buckets are omitted')
   const bad = snapshot(); bad.rows[0] = { ...bad.rows[0], tokens: { input: -1, output: 2 } }
-  const [badRow] = api.mergeExecutionRows(bad, { subagents: [] }, 'claire')
+  const [badRow] = api.mergeExecutionRows(bad, { subagents: [] }, 'caseqa')
   assert.equal(api.executionTokenTotal(badRow), null)
   assert.doesNotMatch(text(api.ExecutionLine({ row: badRow })), /토큰/)
   // MoA advisors: the hook sees the aggregator only, the native completion total counts all.
@@ -623,7 +623,7 @@ test('each execution shows its token total on the line and the breakdown in the 
   store.accept(scope(), token, replayReply([replayFrame(1, { status: 'completed', tool_count: 2, api_calls: 1, input_tokens: 700, output_tokens: 200 })]), 100)
   const moa = snapshot(); moa.rows[0] = { ...moa.rows[0], tokens: { input: 60, output: 40 } }
   const live = { subagents: [{ subagent_id: 'sa-0-native', delegation_id: 'deleg-native', status: 'running' }] }
-  const [moaRow] = api.overlayExecutionReplay(api.mergeExecutionRows(moa, live, 'claire'), store.snapshot(scope()), scope())
+  const [moaRow] = api.overlayExecutionReplay(api.mergeExecutionRows(moa, live, 'caseqa'), store.snapshot(scope()), scope())
   assert.equal(api.executionTokenTotal(moaRow), 900)
   const moaLine = text(api.ExecutionLine({ row: moaRow }))
   assert.match(moaLine, /도구 2회 · 토큰 900/)

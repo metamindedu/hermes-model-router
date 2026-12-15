@@ -35,7 +35,7 @@ def profile_home(root: Path, profile: str) -> Path:
     return root / "profiles" / profile
 
 
-def make_home(root: Path, profile: str = "claire") -> Path:
+def make_home(root: Path, profile: str = "caseqa") -> Path:
     home = profile_home(root, profile)
     home.mkdir(parents=True)
     return home
@@ -46,7 +46,7 @@ def timeout_path(home: Path) -> Path:
 
 
 def test_defaults_are_independent_and_missing_read_is_read_only(tmp_path):
-    home = tmp_path / "profiles" / "claire"
+    home = tmp_path / "profiles" / "caseqa"
 
     value = read_timeouts(home)
 
@@ -59,12 +59,12 @@ def test_defaults_are_independent_and_missing_read_is_read_only(tmp_path):
 
 def test_profile_homes_are_isolated_and_use_the_exact_local_path(tmp_path):
     root = tmp_path / "hermes"
-    claire = make_home(root, "claire")
-    morgan = make_home(root, "morgan")
+    caseqa = make_home(root, "caseqa")
+    midlab = make_home(root, "midlab")
     values = {"delegate_total_seconds": 7200, "slot_seconds": {"design": 86400.5}}
 
     written = write_timeouts(
-        claire,
+        caseqa,
         values,
         expected_digest="MISSING",
         expected_revision=0,
@@ -76,10 +76,10 @@ def test_profile_homes_are_isolated_and_use_the_exact_local_path(tmp_path):
         "delegate_total_seconds": 7200.0,
         "slot_seconds": {"design": 86400.5},
     }
-    assert timeout_path(claire).is_file()
-    assert not timeout_path(morgan).exists()
-    assert read_timeouts(morgan) == expected_defaults()
-    assert json.loads(timeout_path(claire).read_text(encoding="utf-8")) == written
+    assert timeout_path(caseqa).is_file()
+    assert not timeout_path(midlab).exists()
+    assert read_timeouts(midlab) == expected_defaults()
+    assert json.loads(timeout_path(caseqa).read_text(encoding="utf-8")) == written
 
 
 def test_validate_seconds_accepts_zero_and_unclamped_long_finite_budgets():
@@ -342,8 +342,8 @@ def test_parent_traversal_in_home_path_is_rejected(tmp_path):
 
 def test_foreign_profile_write_does_not_modify_other_profile_file(tmp_path):
     root = tmp_path / "hermes"
-    current = make_home(root, "claire")
-    foreign = make_home(root, "morgan")
+    current = make_home(root, "caseqa")
+    foreign = make_home(root, "midlab")
     foreign_payload = b'{"schema":3,"revision":9,"delegate_total_seconds":4,"slot_seconds":{"design":8}}\n'
     foreign_path = timeout_path(foreign)
     foreign_path.parent.mkdir(parents=True)

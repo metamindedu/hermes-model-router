@@ -78,7 +78,12 @@ def test_real_initial_setup_boundary(tmp_path, case):
             assert config()==before and len(writes)==1 and not service.store_path.exists()
             from hermes_cli.plugins import get_plugin_manager
             from tools.registry import registry
-            from tools import delegate_tool  # bootstrap the genuine core tool registration
+            # Bootstrap the genuine core tool registration on either module layout.
+            from importlib.util import find_spec
+            if find_spec('tools.delegate_task_tool') is not None:
+                import tools.delegate_task_tool
+            else:
+                import tools.delegate_tool
             manager=get_plugin_manager(); manager.discover_and_load()
             assert manager._plugins['model-router'].enabled and not manager._plugins['model-router'].error
             definition=registry.get_definitions({'delegate_task'})[0]['function']

@@ -20,18 +20,18 @@ const rowModels = name => ({
 // One native projection for `models` and `actual_models`; the title role is inherited from main.
 const nativeRow = name => ({ name, models: rowModels(name), actual_models: rowModels(name),
   model_roles: { main: role(), delegation: role(), compression: role(), title: role('verified', 'inherited') },
-  routing: { enabled: name === 'claire', slots: {} },
+  routing: { enabled: name === 'caseqa', slots: {} },
   drift: [], slots: { schema: 1, capable: true, stored: [], declarations: declarations() },
   fallbacks: { native: nativeFallback() },
   native_delegation: { schema: 1, supported: true, editable: true, backend: 'default', digest: 'a'.repeat(64),
     slot_policy: offSlots(), auto_slot_policy: offSlots(), policy_schema: 0, auto_policy_schema: 0, slot_policy_supported: true,
     profile_routes: { profiles: [], default: null }, role_intro_inheritance: { schema: 1, supported: true, code_identity: 'e'.repeat(64), activation: 'new_session_or_supported_rebuild' }, warnings: [] },
   role_intro: { schema: 1, state: 'available', default_description: `Role of ${name}`, default_source: 'profile_metadata', description_auto: false, digest: 'f'.repeat(64) } })
-const nativeStatus = () => ({ model_settings_schema: 1, revision: 7, current_profile: 'claire', recent_apply: null,
-  readiness_context: { schema: 1, base_identity: 'd'.repeat(64), source_profile: 'claire', release: null },
+const nativeStatus = () => ({ model_settings_schema: 1, revision: 7, current_profile: 'caseqa', recent_apply: null,
+  readiness_context: { schema: 1, base_identity: 'd'.repeat(64), source_profile: 'caseqa', release: null },
   fallback_capabilities: { native_trigger: 'hermes_runtime', native_execution: 'continue_conversation', native_reasoning: 'profile_overrides' },
   slot_capabilities: { schema: 1, slots: slotIds, purposes: {}, follows: ['main', 'custom'], blocking_profiles: [] },
-  profiles: ['default', 'claire', 'other'].map(nativeRow) })
+  profiles: ['default', 'caseqa', 'other'].map(nativeRow) })
 // The same rows from a service before Hermes-native model settings: no root key, no role metadata.
 const olderStatus = () => {
   const data = nativeStatus()
@@ -59,7 +59,7 @@ function harness(initial = nativeStatus()) {
   const pluginContext = { storage: setupStorage() }
   let data = structuredClone(initial), cursor = 0, dirty = false, tree
   const hooks = [], effects = [], calls = [], cleanups = new Map()
-  const state = Object.fromEntries(Object.entries({ profile: 'claire', connectionId: 'local', gateway: 'open' })
+  const state = Object.fromEntries(Object.entries({ profile: 'caseqa', connectionId: 'local', gateway: 'open' })
     .map(([key, value]) => [key, { value, get() { return this.value } }]))
   const plans = new Map(), applied = []
   let sequence = 0, onWire = null
@@ -114,7 +114,7 @@ function harness(initial = nativeStatus()) {
   } }
   const gatewayInstance = { request: (method, args) => host.request(method, args) }
   host.getGateway = () => gatewayInstance
-  host.profileRoutes = async () => ['default', 'claire', 'other'].map(profile => ({ mode: 'local', connectionId: 'local', profile, targetProfile: profile, primary: profile === 'claire' }))
+  host.profileRoutes = async () => ['default', 'caseqa', 'other'].map(profile => ({ mode: 'local', connectionId: 'local', profile, targetProfile: profile, primary: profile === 'caseqa' }))
   host.requestProfile = async (descriptor, method, args) => host.request(method, args)
   const useState = value => {
     const index = cursor++
@@ -180,7 +180,7 @@ const previews = h => h.calls.filter(call => call.operation === 'preview').map(c
 
 test('an older gateway without the capability keeps the whole-mapping wire and whole frozen expectations', async () => {
   const h = harness(olderStatus())
-  const frozen = structuredClone(h.data().profiles.find(row => row.name === 'claire'))
+  const frozen = structuredClone(h.data().profiles.find(row => row.name === 'caseqa'))
   h.input('model-compression-model', 'compression-edit')
   h.click('model-section-save'); await h.flush()
   assert.deepEqual(ops(h).slice(0, 2), ['preview', 'apply'])
@@ -188,22 +188,22 @@ test('an older gateway without the capability keeps the whole-mapping wire and w
   assert.equal('model_settings_schema' in body, false)
   assert.deepEqual(Object.keys(body.models).sort(), ['compression', 'main', 'title'])
   assert.equal(body.models.compression.model, 'compression-edit')
-  const expected = body.expected.find(item => item.profile === 'claire')
+  const expected = body.expected.find(item => item.profile === 'caseqa')
   assert.deepEqual(expected.models, frozen.models, 'every role, as loaded')
   assert.deepEqual(expected.actual_models, frozen.actual_models)
   // ...and an external change on an unedited role still blocks, as before.
   const g = harness(olderStatus())
   g.input('model-compression-model', 'compression-edit')
-  changeElsewhere(g, (_, row) => setRole(row('claire'), 'main', route('elsewhere', 'other-main', 'high')))
+  changeElsewhere(g, (_, row) => setRole(row('caseqa'), 'main', route('elsewhere', 'other-main', 'high')))
   assert.equal(g.byId('model-section-save').props.disabled, true)
-  assert.match(text(g.byId('live-drift-alert')), /claire 프로필의 대화·작업 모델/)
+  assert.match(text(g.byId('live-drift-alert')), /caseqa 프로필의 대화·작업 모델/)
 })
 
 test('a clean draft follows a newer native status by itself, with nothing to save and no request', () => {
   const h = harness()
   assert.equal(h.byId('model-section-save').props.disabled, true, 'nothing edited')
   changeElsewhere(h, (_, row) => {
-    setRole(row('claire'), 'main', route('elsewhere', 'new-main', 'high'))
+    setRole(row('caseqa'), 'main', route('elsewhere', 'new-main', 'high'))
     setRole(row('other'), 'compression', route('elsewhere', 'other-compression', 'low'))
   })
   assert.equal(h.byId('model-main-model').props.value, 'new-main')
@@ -219,9 +219,9 @@ test('an external change of the edited role blocks before any request, also thro
   h.input('model-compression-model', 'compression-edit')
   const retained = h.byId('model-section-save').props.onClick
   const retainedAll = h.byId('global-save').props.onClick
-  changeElsewhere(h, (_, row) => setRole(row('claire'), 'compression', route('elsewhere', 'external-compression', 'low')))
+  changeElsewhere(h, (_, row) => setRole(row('caseqa'), 'compression', route('elsewhere', 'external-compression', 'low')))
   assert.equal(h.byId('model-compression-model').props.value, 'compression-edit', 'the edit is never rebased')
-  assert.match(text(h.byId('live-drift-alert')), /claire 프로필의 압축 모델/)
+  assert.match(text(h.byId('live-drift-alert')), /caseqa 프로필의 압축 모델/)
   assert.equal(h.byId('model-section-save').props.disabled, true)
   assert.equal(h.byId('global-save').props.disabled, true)
   retained(); retainedAll(); await h.flush()
@@ -230,10 +230,10 @@ test('an external change of the edited role blocks before any request, also thro
 
 test('an unrelated role changed elsewhere neither blocks the edited role nor is sent', async () => {
   const h = harness()
-  const frozenCompression = structuredClone(h.data().profiles.find(row => row.name === 'claire').models.compression)
+  const frozenCompression = structuredClone(h.data().profiles.find(row => row.name === 'caseqa').models.compression)
   h.input('model-compression-model', 'compression-edit')
   const retained = h.byId('model-section-save').props.onClick
-  changeElsewhere(h, (_, row) => setRole(row('claire'), 'main', route('elsewhere', 'new-main', 'high')))
+  changeElsewhere(h, (_, row) => setRole(row('caseqa'), 'main', route('elsewhere', 'new-main', 'high')))
   assert.equal(h.byId('model-main-model').props.value, 'new-main', 'the clean role follows the status')
   assert.throws(() => h.byId('live-drift-alert'))
   assert.equal(h.byId('model-section-save').props.disabled, false)
@@ -243,25 +243,25 @@ test('an unrelated role changed elsewhere neither blocks the edited role nor is 
   const [body] = previews(h)
   assert.equal(body.model_settings_schema, 1)
   assert.deepEqual(body.models, { compression: { ...frozenCompression, model: 'compression-edit' } })
-  assert.deepEqual(body.model_targets, ['claire'])
-  assert.deepEqual(body.expected, [{ profile: 'claire', models: { compression: frozenCompression }, actual_models: { compression: frozenCompression } }])
+  assert.deepEqual(body.model_targets, ['caseqa'])
+  assert.deepEqual(body.expected, [{ profile: 'caseqa', models: { compression: frozenCompression }, actual_models: { compression: frozenCompression } }])
   assert.deepEqual(h.calls[1].body, { plan_id: 'preview-plan' }, 'the apply token is sent unchanged')
   assert.equal('fallback_updates' in body, false)
   // The whole-page save sends the same partial mapping and per-role expectation.
   const w = harness()
   w.input('model-compression-model', 'compression-edit')
-  changeElsewhere(w, (_, row) => setRole(row('claire'), 'title', route('elsewhere', 'new-title', 'none')))
+  changeElsewhere(w, (_, row) => setRole(row('caseqa'), 'title', route('elsewhere', 'new-title', 'none')))
   w.click('global-save'); await w.flush()
   const [whole] = previews(w)
   assert.equal(whole.model_settings_schema, 1)
   assert.deepEqual(Object.keys(whole.models), ['compression'])
-  assert.deepEqual(whole.expected.find(item => item.profile === 'claire').models, { compression: frozenCompression })
+  assert.deepEqual(whole.expected.find(item => item.profile === 'caseqa').models, { compression: frozenCompression })
   // A slot save is not blocked by an unrelated role either.
   const slotData = nativeStatus()
   for (const row of slotData.profiles) row.native_delegation.backend = 'model-router'
   const g = harness(slotData)
   g.select('slot-design-follow', 'custom')
-  changeElsewhere(g, (_, row) => setRole(row('claire'), 'title', route('elsewhere', 'new-title', 'none')))
+  changeElsewhere(g, (_, row) => setRole(row('caseqa'), 'title', route('elsewhere', 'new-title', 'none')))
   assert.throws(() => g.byId('live-drift-alert'))
   assert.equal(g.byId('model-section-save').props.disabled, false)
 })
@@ -269,7 +269,7 @@ test('an unrelated role changed elsewhere neither blocks the edited role nor is 
 test('explicit copy sends every copyable role with per-target frozen subsets; no edit and no copy sends nothing', async () => {
   const data = nativeStatus()
   // An unverified role is not copied without an edit; title is inherited.
-  data.profiles.find(row => row.name === 'claire').model_roles.compression = role('unverified')
+  data.profiles.find(row => row.name === 'caseqa').model_roles.compression = role('unverified')
   const h = harness(data)
   assert.equal(h.byId('model-section-save').props.disabled, true, 'no-op: nothing to save')
   h.click('model-target-all'); h.check('model-copy-all', true)
@@ -277,9 +277,9 @@ test('explicit copy sends every copyable role with per-target frozen subsets; no
   const [body] = previews(h)
   assert.equal(body.model_settings_schema, 1)
   assert.deepEqual(Object.keys(body.models), ['main'])
-  assert.deepEqual(body.model_targets, ['default', 'claire', 'other'])
+  assert.deepEqual(body.model_targets, ['default', 'caseqa', 'other'])
   const expected = Object.fromEntries(body.expected.map(item => [item.profile, item]))
-  for (const name of ['default', 'claire', 'other']) {
+  for (const name of ['default', 'caseqa', 'other']) {
     const loaded = data.profiles.find(row => row.name === name)
     assert.deepEqual(expected[name].models, { main: loaded.models.main }, `${name}: its own frozen value, main only`)
     assert.deepEqual(expected[name].actual_models, { main: loaded.actual_models.main })
@@ -294,10 +294,10 @@ test('explicit copy sends every copyable role with per-target frozen subsets; no
 
 test('an edited inherited role is sent explicitly; unresolved and managed roles are shown truthfully and read-only', async () => {
   const data = nativeStatus()
-  const claire = data.profiles.find(row => row.name === 'claire')
-  claire.model_roles.compression = role('verified', 'explicit', false, 'managed_overlay')
-  delete claire.models.main; delete claire.actual_models.main; delete claire.model_roles.main
-  claire.drift = ['models.title']
+  const caseqa = data.profiles.find(row => row.name === 'caseqa')
+  caseqa.model_roles.compression = role('verified', 'explicit', false, 'managed_overlay')
+  delete caseqa.models.main; delete caseqa.actual_models.main; delete caseqa.model_roles.main
+  caseqa.drift = ['models.title']
   const h = harness(data)
   assert.equal(h.byId('model-main-model').props.value || '', '', 'no placeholder for an unresolved role')
   assert.equal(h.byId('model-main-model').props.disabled, true)
@@ -317,7 +317,7 @@ test('a clean conversation spare-model chain follows the status without a write,
   const h = harness()
   assert.equal(h.selectValue('native-fallback-mode'), 'off')
   changeElsewhere(h, (_, row) => {
-    const native = row('claire').fallbacks.native
+    const native = row('caseqa').fallbacks.native
     native.enabled = true; native.chain = [route('elsewhere', 'spare-elsewhere')]; native.actual_chain = structuredClone(native.chain)
     delete native.chain[0].reasoning; delete native.actual_chain[0].reasoning
   })
@@ -339,7 +339,7 @@ test('an edited spare-model chain stays frozen; a change elsewhere blocks only t
   h.select('native-fallback-mode', 'custom')
   h.input('native-chain-0-provider', 'mine'); h.input('native-chain-0-model', 'my-spare')
   changeElsewhere(h, (_, row) => {
-    const native = row('claire').fallbacks.native
+    const native = row('caseqa').fallbacks.native
     native.enabled = true; native.chain = [{ provider: 'elsewhere', model: 'external-spare' }]; native.actual_chain = structuredClone(native.chain)
   })
   assert.equal(h.byId('native-chain-0-model').props.value, 'my-spare', 'never rebased')
@@ -350,12 +350,12 @@ test('an edited spare-model chain stays frozen; a change elsewhere blocks only t
 
 test('a refresh during a pending save changes neither the captured roles nor the frozen expectations', async () => {
   const h = harness()
-  const frozen = structuredClone(h.data().profiles.find(row => row.name === 'claire').models.compression)
+  const frozen = structuredClone(h.data().profiles.find(row => row.name === 'caseqa').models.compression)
   let finish
   h.setResponder(operation => operation === 'preview' ? new Promise(resolve => { finish = resolve }) : { status: 'applied', revision: 8 })
   h.input('model-compression-model', 'compression-edit')
   h.click('model-section-save'); await h.flush()
-  changeElsewhere(h, (_, row) => setRole(row('claire'), 'main', route('elsewhere', 'new-main', 'high')))
+  changeElsewhere(h, (_, row) => setRole(row('caseqa'), 'main', route('elsewhere', 'new-main', 'high')))
   finish({ plan_id: 'captured-plan', changes: [], warnings: [] }); await h.flush()
   assert.deepEqual(ops(h).slice(0, 2), ['preview', 'apply'])
   assert.deepEqual(previews(h)[0].models, { compression: { ...frozen, model: 'compression-edit' } })
@@ -370,22 +370,22 @@ test('helpers: the refresh holds edited roles in every profile and the expectati
   const live = structuredClone(rows)
   for (const row of live) { setRole(row, 'main', route('x', `${row.name}-live-main`, 'low')); setRole(row, 'compression', route('x', `${row.name}-live-compression`, 'low')) }
   const draft = { models: { ...structuredClone(rows[1].models), compression: route('mine', 'edit', 'low') }, routing: {} }
-  const next = h.api.refreshCleanModelState({ rows: live, selected: 'claire', draft, profileBaselines: baselines, expectationBaselines: expectations, heldRoles: ['compression'] })
-  assert.equal(next.draft.models.main.model, 'claire-live-main')
+  const next = h.api.refreshCleanModelState({ rows: live, selected: 'caseqa', draft, profileBaselines: baselines, expectationBaselines: expectations, heldRoles: ['compression'] })
+  assert.equal(next.draft.models.main.model, 'caseqa-live-main')
   assert.equal(next.draft.models.compression.model, 'edit')
   for (const row of rows) {
     assert.equal(next.profileBaselines[row.name].models.compression.model, `${row.name}-compression`, 'held role frozen')
     assert.equal(next.expectationBaselines[row.name].actual_models.main.model, `${row.name}-live-main`, 'clean role refreshed')
   }
-  const same = h.api.refreshCleanModelState({ rows: live, selected: 'claire', draft: next.draft, profileBaselines: next.profileBaselines, expectationBaselines: next.expectationBaselines, heldRoles: ['compression'] })
+  const same = h.api.refreshCleanModelState({ rows: live, selected: 'caseqa', draft: next.draft, profileBaselines: next.profileBaselines, expectationBaselines: next.expectationBaselines, heldRoles: ['compression'] })
   assert.equal(same.changed, false, 'settles without another change')
-  const body = h.api.buildPreviewBody(7, 'claire', next.draft, ['claire', 'other'], ['claire'], undefined, ['compression'])
+  const body = h.api.buildPreviewBody(7, 'caseqa', next.draft, ['caseqa', 'other'], ['caseqa'], undefined, ['compression'])
   assert.equal(body.model_settings_schema, 1)
   assert.deepEqual(Object.keys(body.models), ['compression'])
   const expected = h.api.pageExpectationsFor('/preview', { ...body, save_scope: 'models' }, next.expectationBaselines, [])
   assert.deepEqual(expected.map(item => [item.profile, Object.keys(item.models), Object.keys(item.actual_models)]),
-    [['claire', ['compression'], ['compression']], ['other', ['compression'], ['compression']]])
-  const withoutModels = h.api.buildPreviewBody(7, 'claire', next.draft, [], ['claire'], undefined, ['compression'])
+    [['caseqa', ['compression'], ['compression']], ['other', ['compression'], ['compression']]])
+  const withoutModels = h.api.buildPreviewBody(7, 'caseqa', next.draft, [], ['caseqa'], undefined, ['compression'])
   assert.equal(withoutModels.model_settings_schema, 1)
   assert.deepEqual(withoutModels.models, {}, 'a native non-model save carries no incidental roles')
 })
@@ -399,28 +399,28 @@ test('a native save sends no token fields; a stale edited role blocks and an unr
   const h = harness(data)
   h.input('model-compression-model', 'compression-edit')
   const retained = h.byId('model-section-save').props.onClick
-  changeElsewhere(h, (_, row) => { row('claire').models.compression = { ...row('claire').models.compression, model: 'outside' }; row('claire').actual_models.compression = { ...row('claire').models.compression } })
-  assert.match(text(h.byId('live-drift-alert')), /claire 프로필의 압축 모델/)
+  changeElsewhere(h, (_, row) => { row('caseqa').models.compression = { ...row('caseqa').models.compression, model: 'outside' }; row('caseqa').actual_models.compression = { ...row('caseqa').models.compression } })
+  assert.match(text(h.byId('live-drift-alert')), /caseqa 프로필의 압축 모델/)
   assert.equal(h.byId('model-section-save').props.disabled, true)
   retained(); await h.flush()
   assert.deepEqual(h.calls, [], 'nothing sent over a changed edited role')
 
   const g = harness(nativeStatus())
   g.input('model-compression-model', 'compression-edit')
-  changeElsewhere(g, (_, row) => { row('claire').models.main = { ...row('claire').models.main, model: 'outside-main' }; row('claire').actual_models.main = { ...row('claire').models.main } })
+  changeElsewhere(g, (_, row) => { row('caseqa').models.main = { ...row('caseqa').models.main, model: 'outside-main' }; row('caseqa').actual_models.main = { ...row('caseqa').models.main } })
   assert.throws(() => g.byId('live-drift-alert'))
   g.click('model-section-save'); await g.flush()
   const [body] = previews(g)
   assert.equal('model_role_token_schema' in body, false)
   assert.deepEqual(Object.keys(body.models), ['compression'])
-  const expected = body.expected.find(item => item.profile === 'claire')
+  const expected = body.expected.find(item => item.profile === 'caseqa')
   assert.equal('model_role_tokens' in expected, false)
   assert.deepEqual(Object.keys(expected.models), ['compression'])
 })
 
 test('the first slot spare can be promoted to the slot main and the old main becomes spare #1', async () => {
   const data = nativeStatus()
-  const row = data.profiles.find(item => item.name === 'claire')
+  const row = data.profiles.find(item => item.name === 'caseqa')
   row.native_delegation.backend = 'model-router-auto'
   row.native_delegation.auto_supported = true
   row.native_delegation.auto_slot_policy['code-complex'] = {
@@ -437,7 +437,7 @@ test('the first slot spare can be promoted to the slot main and the old main bec
   assert.equal(h.byId('slot-code-complex-provider').props.value, 'spare-a')
   assert.equal(h.byId('slot-code-complex-model').props.value, 'spare-main')
   assert.equal(h.byId('slot-code-complex-spare-provider-0').props.value, 'openai-codex')
-  assert.equal(h.byId('slot-code-complex-spare-model-0').props.value, 'claire-main')
+  assert.equal(h.byId('slot-code-complex-spare-model-0').props.value, 'caseqa-main')
   assert.equal(h.byId('slot-code-complex-spare-model-1').props.value, 'spare-2')
   assert.equal(h.byId('model-section-save').props.disabled, false)
   h.click('model-section-save'); await h.flush()
@@ -445,7 +445,7 @@ test('the first slot spare can be promoted to the slot main and the old main bec
   const native = h.calls.find(call => call.operation === 'delegation-preview').body
   const slotPolicy = native.updates[0].slot_policy || native.updates[0].slot_policy_patch
   assert.deepEqual(slotPolicy['code-complex'].chain, [
-    { provider: 'openai-codex', model: 'claire-main' },
+    { provider: 'openai-codex', model: 'caseqa-main' },
     { provider: 'spare-b', model: 'spare-2' }
   ])
   const store = previews(h).find(body => body.save_scope === 'routing')
@@ -456,7 +456,7 @@ test('the first slot spare can be promoted to the slot main and the old main bec
 
 test('a slot with no spare chain exposes no promote control; the conversation fallback keeps its own list', () => {
   const data = nativeStatus()
-  const row = data.profiles.find(item => item.name === 'claire')
+  const row = data.profiles.find(item => item.name === 'caseqa')
   row.native_delegation.backend = 'model-router-auto'
   row.native_delegation.auto_supported = true
   row.native_delegation.auto_slot_policy['code-complex'] = { mode: 'off', chain: [] }
@@ -489,9 +489,9 @@ const customSpareStatus = () => {
     row.native_delegation.custom_slot_policy = {}
     row.native_delegation.auto_custom_slot_policy = {}
   }
-  const claire = data.profiles.find(row => row.name === 'claire')
-  claire.native_delegation.backend = 'model-router-auto'
-  claire.native_delegation.auto_supported = true
+  const caseqa = data.profiles.find(row => row.name === 'caseqa')
+  caseqa.native_delegation.backend = 'model-router-auto'
+  caseqa.native_delegation.auto_supported = true
   return data
 }
 
@@ -531,7 +531,7 @@ test('expanding the model targets saves custom spares to every selected supporte
   assert.equal(h.byId('model-section-save').props.disabled, false, 'the model save is not blocked by custom edits')
   h.click('model-section-save'); await h.flush()
   const native = h.calls.find(call => call.operation === 'delegation-preview').body
-  assert.deepEqual(native.updates.map(update => update.profile).sort(), ['claire', 'default', 'other'].sort())
+  assert.deepEqual(native.updates.map(update => update.profile).sort(), ['caseqa', 'default', 'other'].sort())
   assert.equal(native.custom_slot_policy_schema, 1)
 })
 
@@ -663,8 +663,8 @@ test('a target whose stored backend differs from the selected MODEL mode is name
 
 test('a stored v3 block keeps the custom wire marker on a built-in spare save', async () => {
   const data = customSpareStatus()
-  const claire = data.profiles.find(row => row.name === 'claire')
-  claire.native_delegation.auto_policy_schema = 3
+  const caseqa = data.profiles.find(row => row.name === 'caseqa')
+  caseqa.native_delegation.auto_policy_schema = 3
   const h = harness(data)
   h.select('slot-code-complex-fallback-mode', 'custom')
   h.input('slot-code-complex-spare-provider-0', 'vendor')
@@ -709,8 +709,8 @@ test('incompatible copy-all targets and a hidden MODEL edit block the entire sav
 
 test('an unavailable saved chain is not confused with OFF or shown as expired', () => {
   const data = customSpareStatus()
-  const claire = data.profiles.find(row => row.name === 'claire')
-  claire.native_delegation.auto_custom_slot_policy = { 'custom:qa': { mode: 'custom' } }
+  const caseqa = data.profiles.find(row => row.name === 'caseqa')
+  caseqa.native_delegation.auto_custom_slot_policy = { 'custom:qa': { mode: 'custom' } }
   const h = harness(data)
   assert.equal(h.selectValue('slot-custom:qa-fallback-mode'), 'custom')
   assert.match(text(h.byId('slot-custom:qa-custom-spare-unavailable')), /사용 안 함 상태와는 다릅니다/)
@@ -720,7 +720,7 @@ test('an unavailable saved chain is not confused with OFF or shown as expired', 
 
 test('an inactive chain is read-only and can only be cleared before a new selection', () => {
   const data = customSpareStatus()
-  const row = data.profiles.find(item => item.name === 'claire').native_delegation
+  const row = data.profiles.find(item => item.name === 'caseqa').native_delegation
   row.auto_custom_slot_policy = { 'custom:qa': { mode: 'custom', chain: [{ provider: 'vendor', model: 'old-spare' }] } }
   row.inactive_custom_spares = { 'model-router-auto': ['custom:qa'] }
   const h = harness(data)
@@ -751,8 +751,8 @@ test('conversation spares are saved before custom consent on the same click', as
 
 test('turning a stored custom OFF on and back off is not a pending edit', () => {
   const data = customSpareStatus()
-  const claire = data.profiles.find(row => row.name === 'claire')
-  claire.native_delegation.auto_custom_slot_policy = { 'custom:qa': { mode: 'off', chain: [] } }
+  const caseqa = data.profiles.find(row => row.name === 'caseqa')
+  caseqa.native_delegation.auto_custom_slot_policy = { 'custom:qa': { mode: 'off', chain: [] } }
   const h = harness(data)
   h.select('slot-custom:qa-fallback-mode', 'custom')
   h.select('slot-custom:qa-fallback-mode', 'off')
@@ -763,14 +763,14 @@ test('the first custom-spare restart note uses the selected stored policy schema
   const off = harness(customSpareStatus())
   assert.ok(off.byId('custom-spare-first-save-note'))
   const v3 = customSpareStatus()
-  v3.profiles.find(row => row.name === 'claire').native_delegation.auto_policy_schema = 3
+  v3.profiles.find(row => row.name === 'caseqa').native_delegation.auto_policy_schema = 3
   assert.throws(() => harness(v3).byId('custom-spare-first-save-note'))
 })
 
 test('a hidden revocation in the other method blocks a visible custom approval', () => {
   const data = customSpareStatus()
-  const claire = data.profiles.find(row => row.name === 'claire')
-  claire.native_delegation.custom_slot_policy = { 'custom:qa': { mode: 'custom', chain: [{ provider: 'old', model: 'old-spare' }] } }
+  const caseqa = data.profiles.find(row => row.name === 'caseqa')
+  caseqa.native_delegation.custom_slot_policy = { 'custom:qa': { mode: 'custom', chain: [{ provider: 'old', model: 'old-spare' }] } }
   const h = harness(data)
   h.select('native-delegation-backend', 'model-router')
   h.select('slot-custom:qa-fallback-mode', 'off')
@@ -950,7 +950,7 @@ test('an observed disappearance followed by the identical definition does not re
 test('older backend names the upgrade required; a model edit is never saved instead of custom consent', () => {
   const data = customSpareStatus(); delete data.slot_capabilities.unified_save_schema
   const h = harness(data); editCustom(h); h.input('model-main-model', 'pending')
-  assert.equal(h.byId('model-section-save').props.disabled, true); assert.match(text(h.tree), /claire.*통합 저장을 지원하지 않습니다/)
+  assert.equal(h.byId('model-section-save').props.disabled, true); assert.match(text(h.tree), /caseqa.*통합 저장을 지원하지 않습니다/)
 })
 
 
@@ -962,14 +962,14 @@ test('a removed target blocks by name until explicitly unticked; an old click ca
   h.check('model-target-other', false); old(); await h.flush(); assert.equal(h.calls.length, 0)
   h.click('model-section-save'); await h.flush()
   assert.deepEqual(h.applied.map(stage), stages)
-  assert.deepEqual(h.applied.at(-1).body.updates.map(u => u.profile).sort(), ['claire', 'default'])
+  assert.deepEqual(h.applied.at(-1).body.updates.map(u => u.profile).sort(), ['caseqa', 'default'])
 })
 
 for (const change of ['installation', 'source-digest', 'source-raw', 'definition']) test(`excluded origin ${change} between custom preview and apply refuses the write`, async () => {
   const data = customSpareStatus()
   const target = data.profiles[0]; target.routing.enabled = true
   target.native_delegation.backend = 'model-router-auto'; target.native_delegation.auto_supported = true
-  const h = harness(data); editCustom(h); h.check('model-target-default', true); h.check('model-target-claire', false)
+  const h = harness(data); editCustom(h); h.check('model-target-default', true); h.check('model-target-caseqa', false)
   h.intercept((op, body, run) => {
     const reply = run()
     if (op === 'delegation-preview') {
@@ -1025,7 +1025,7 @@ function deletionStatus(count = 3, distinct = false, custom = false) {
     dto.backend = 'model-router-auto'; dto.auto_supported = true; dto.auto_policy_schema = 3
     row.routing.enabled = true
     const models = ['spare-a', 'spare-b', 'spare-c'].slice(0, count)
-    if (distinct && row.name !== 'claire') models[0] = 'receiver-only'
+    if (distinct && row.name !== 'caseqa') models[0] = 'receiver-only'
     const map = custom ? dto.auto_custom_slot_policy : dto.auto_slot_policy
     map[custom ? 'custom:qa' : 'code-complex'] = { mode: 'custom', chain: models.map(model => ({ provider: 'vendor', model })) }
   }
@@ -1042,12 +1042,12 @@ for (const custom of [false, true]) test(`delete-only preserves ten receivers' d
   assert.equal(body.updates.length, 11)
   for (const update of body.updates) {
     const patch = custom ? update.custom_slot_policy_patch : update.slot_policy_patch
-    const expected = [update.profile === 'claire' ? 'spare-a' : 'receiver-only', 'spare-c']
+    const expected = [update.profile === 'caseqa' ? 'spare-a' : 'receiver-only', 'spare-c']
     assert.deepEqual(Object.keys(patch), [id])
     assert.deepEqual(patch[id].chain.map(row => row.model), expected)
     const dto = h.data().profiles.find(row => row.name === update.profile).native_delegation
     assert.deepEqual((custom ? dto.auto_custom_slot_policy : dto.auto_slot_policy)[id].chain.map(row => row.model), expected)
-    if (update.profile !== 'claire') assert.equal(patch[id].chain.some(row => row.model === 'spare-a'), false)
+    if (update.profile !== 'caseqa') assert.equal(patch[id].chain.some(row => row.model === 'spare-a'), false)
   }
   assert.doesNotMatch(text(h.tree), /자동으로 다시 불러오지 않았습니다/, 'different per-target survivors still count as fully saved edits')
 })
@@ -1114,7 +1114,7 @@ for (const custom of [false, true]) test(`cancelled blank rows cannot erase net 
   assert.equal(h.applied[0].body.updates.length, 11)
   for (const update of h.applied[0].body.updates) {
     const patch = custom ? update.custom_slot_policy_patch : update.slot_policy_patch
-    assert.deepEqual(patch[id].chain.map(row => row.model), [update.profile === 'claire' ? 'spare-a' : 'receiver-only', 'spare-c'])
+    assert.deepEqual(patch[id].chain.map(row => row.model), [update.profile === 'caseqa' ? 'spare-a' : 'receiver-only', 'spare-c'])
   }
 })
 
@@ -1146,19 +1146,19 @@ test('a draft opened on the older service keeps its original legacy wire', async
 for (const afterModel of [false, true]) for (const tamper of ['source-row', 'foreign-unknown-fence']) test(`last awaited status checks the complete custom boundary (${tamper}, after model=${afterModel})`, async () => {
   const data = customSpareStatus(), target = data.profiles.find(row => row.name === 'default')
   target.routing.enabled = true; target.native_delegation.backend = 'model-router-auto'; target.native_delegation.auto_supported = true
-  const h = harness(data); editCustom(h); h.check('model-target-default', true); h.check('model-target-claire', false)
+  const h = harness(data); editCustom(h); h.check('model-target-default', true); h.check('model-target-caseqa', false)
   if (afterModel) h.input('model-main-model', 'next-main')
   let previewed = false, injected = false
   h.intercept((op, body, run) => {
     if (op === 'delegation-preview' && body.updates[0].custom_slot_policy_patch) {
       previewed = true
-      assert.deepEqual(body.expected_origin, { profile: 'claire', digest: h.data().profiles.find(row => row.name === 'claire').native_delegation.digest })
+      assert.deepEqual(body.expected_origin, { profile: 'caseqa', digest: h.data().profiles.find(row => row.name === 'caseqa').native_delegation.digest })
     }
     const fences = h.storage.get('native-settings-save-fences-v1', {})
     const scope = Object.keys(fences)[0]
     if (!injected && previewed && op === 'status' && fences[scope]?.state === 'pending') {
       injected = true
-      if (tamper === 'source-row') h.data().profiles.find(row => row.name === 'claire').native_delegation.custom_row_digests['model-router-auto']['custom:qa'] = 'f'.repeat(64)
+      if (tamper === 'source-row') h.data().profiles.find(row => row.name === 'caseqa').native_delegation.custom_row_digests['model-router-auto']['custom:qa'] = 'f'.repeat(64)
       else h.storage.set('native-settings-save-fences-v1', { [scope]: { ...fences[scope], id: 'foreign-owner', state: 'unknown' } })
     }
     return run()
@@ -1199,7 +1199,7 @@ for (const custom of [false, true]) test(`editing a row before deleting it canno
   assert.match(text(h.tree), /default.*삭제와 다른 체인 편집/)
   h.byId('model-section-save').props.onClick(); await h.flush()
   assert.equal(h.calls.length, 0)
-  for (const row of h.data().profiles.filter(row => row.name !== 'claire')) {
+  for (const row of h.data().profiles.filter(row => row.name !== 'caseqa')) {
     const map = custom ? row.native_delegation.auto_custom_slot_policy : row.native_delegation.auto_slot_policy
     assert.deepEqual(map[id].chain.map(route => route.model), ['receiver-only', 'spare-b', 'spare-c'])
   }
@@ -1207,13 +1207,13 @@ for (const custom of [false, true]) test(`editing a row before deleting it canno
 
 test('the final native status checks an excluded builtin origin, not just its installation', async () => {
   const h = harness(deletionStatus(3, true)), before = structuredClone(h.data().profiles.find(row => row.name === 'default').native_delegation.auto_slot_policy)
-  h.click('slot-code-complex-spare-remove-1'); h.check('model-target-default', true); h.check('model-target-claire', false)
+  h.click('slot-code-complex-spare-remove-1'); h.check('model-target-default', true); h.check('model-target-caseqa', false)
   let changed = false
   h.intercept((op, body, run) => {
     const pending = Object.values(h.storage.get('native-settings-save-fences-v1', {})).some(f => f.state === 'pending')
     if (op === 'status' && pending && !changed) {
       changed = true
-      const dto = h.data().profiles.find(row => row.name === 'claire').native_delegation
+      const dto = h.data().profiles.find(row => row.name === 'caseqa').native_delegation
       dto.auto_slot_policy['code-complex'].chain[0].model = 'external-source-edit'; dto.digest = 'f'.repeat(64)
     }
     return run()
@@ -1227,7 +1227,7 @@ test('the final native status checks an excluded builtin origin, not just its in
 test('an identified follow-up partial receipt remains visible with applied and remaining targets', async () => {
   const data = customSpareStatus()
   for (const row of data.profiles) { row.routing.enabled = true; row.native_delegation.backend = 'model-router-auto'; row.native_delegation.auto_supported = true }
-  const h = harness(data); editCustom(h); h.input('model-main-model', 'next-main'); h.click('model-target-all'); h.check('model-target-claire', false)
+  const h = harness(data); editCustom(h); h.input('model-main-model', 'next-main'); h.click('model-target-all'); h.check('model-target-caseqa', false)
   let updates, partial
   h.intercept((op, body, run) => {
     if (op === 'delegation-preview') updates = structuredClone(body.updates)
@@ -1295,7 +1295,7 @@ for (const custom of [false, true]) test(`an original row retains deletion ident
 for (const wroteUnconfirmed of [false, true]) test(`empty partial confirmation never claims some saved or definitely no writes (unconfirmed write=${wroteUnconfirmed})`, async () => {
   const data = customSpareStatus()
   for (const row of data.profiles) { row.routing.enabled = true; row.native_delegation.backend = 'model-router-auto'; row.native_delegation.auto_supported = true }
-  const h = harness(data); editCustom(h); h.input('model-main-model', 'next-main'); h.click('model-target-all'); h.check('model-target-claire', false)
+  const h = harness(data); editCustom(h); h.input('model-main-model', 'next-main'); h.click('model-target-all'); h.check('model-target-caseqa', false)
   let updates, partial
   h.intercept((op, body, run) => {
     if (op === 'delegation-preview') updates = structuredClone(body.updates)

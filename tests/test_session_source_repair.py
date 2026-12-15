@@ -10,7 +10,7 @@ spec.loader.exec_module(repairer)
 
 
 def fixture(tmp_path):
-    home = tmp_path / 'profiles/claire'; home.mkdir(parents=True)
+    home = tmp_path / 'profiles/caseqa'; home.mkdir(parents=True)
     db = sqlite3.connect(home / 'state.db')
     db.execute('CREATE TABLE sessions(id TEXT PRIMARY KEY,source TEXT,parent_session_id TEXT,model TEXT,message_count INTEGER)')
     db.execute('CREATE TABLE messages(session_id TEXT,content TEXT)')
@@ -21,7 +21,7 @@ def fixture(tmp_path):
     job, attempt = str(uuid.uuid4()),str(uuid.uuid4())
     directory = home / 'plugin-data/model-router/jobs' / job / 'attempts' / attempt
     directory.mkdir(parents=True)
-    req = {'schema':1,'home':str(home),'profile':'claire','source':'model-router-coding-route','job_id':job,'attempt_id':attempt,'session_id':ids[0]}
+    req = {'schema':1,'home':str(home),'profile':'caseqa','source':'model-router-coding-route','job_id':job,'attempt_id':attempt,'session_id':ids[0]}
     path = directory / 'attempt-request.json'; path.write_text(json.dumps(req))
     db.commit(); db.close()
     return home,ids,path,req

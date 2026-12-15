@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import json
+import re
 import sys
 from types import SimpleNamespace
 
@@ -9,6 +10,24 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_speed_observer_release_matches_all_clients():
+    from model_router.yaml_compat import yaml
+
+    root = ROOT
+    manifest = yaml.safe_load((root / 'plugin.yaml').read_text(encoding='utf-8'))
+    version = manifest['version']
+    assert re.fullmatch(r'\d+\.\d+\.\d+', version)
+    assert manifest['provides_middleware'] == ['tool_execution', 'llm_request', 'llm_execution']
+    assert manifest['requires_env'] == []
+    assert f'version = "{version}"' in (root / 'pyproject.toml').read_text(encoding='utf-8').splitlines()
+    assert f"  version: '{version}'," in (root / 'desktop/plugin.js').read_text(encoding='utf-8').splitlines()
+    assert f"'client': {{'name': CLIENT_NAME, 'version': '{version}'}}" in (
+        root / 'model_router/profile_jobs.py').read_text(encoding='utf-8')
+    note = f'docs/releases/v{version}.md'
+    assert f']({note})' in (root / 'README.md').read_text(encoding='utf-8')
+    assert (root / note).is_file()
 
 
 def module():

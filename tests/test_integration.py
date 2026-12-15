@@ -100,10 +100,10 @@ def test_actual_native_cli_dispatcher_writes_only_isolated_home(tmp_path):
     import sys
     command = [sys.executable, "-m", "hermes_cli.main"]
     root = make_home(tmp_path)
-    other = root / "profiles/claire"; other.mkdir(parents=True)
+    other = root / "profiles/caseqa"; other.mkdir(parents=True)
     original_other = (root / "config.yaml").read_bytes()
     (other / "config.yaml").write_bytes(original_other)
-    (root / "active_profile").write_text("claire", encoding="utf-8")
+    (root / "active_profile").write_text("caseqa", encoding="utf-8")
     env = dict(os.environ, HERMES_HOME=str(root)); env.pop("HERMES_PROFILE", None)
     # The launcher must resolve its own installed environment: a tester venv
     # (uv/conda/pytest sandbox) inherited through the environment would shadow

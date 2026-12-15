@@ -822,7 +822,7 @@ def test_whole_call_refusal_settles_every_requested_row(env):
 
 def test_late_top_level_error_never_overwrites_a_dispatched_row(env):
     r, _, _ = env
-    args = {'tasks': [{'execution': 'profile', 'profile': 'claire'}]}
+    args = {'tasks': [{'execution': 'profile', 'profile': 'caseqa'}]}
     pre(r, args)
     r.start(parent_session_id='segment-1', child_session_id='child', child_subagent_id='sa-0-x')
     post(r, {'status': 'dispatched', 'delegation_id': 'deleg-x', 'subagent_ids': ['sa-0-x']}, args)
@@ -834,10 +834,10 @@ def test_late_top_level_error_never_overwrites_a_dispatched_row(env):
 
 def test_error_with_results_still_processes_inline_evidence(env):
     r, _, _ = env
-    args = {'tasks': [{'execution': 'profile', 'profile': 'claire'}]}
+    args = {'tasks': [{'execution': 'profile', 'profile': 'caseqa'}]}
     pre(r, args)
     post(r, {'error': 'partial', 'results': [{'task_index': 0, 'status': 'completed',
-        'route': {'backend': 'model-router-auto', 'label': 'profile:claire', 'model': 'm', 'provider': 'p'}}]}, args)
+        'route': {'backend': 'model-router-auto', 'label': 'profile:caseqa', 'model': 'm', 'provider': 'p'}}]}, args)
     row = rows(r)[0]
     assert row['observed']['model'] == 'm' and row['status'] == 'completed'
 
@@ -868,7 +868,7 @@ def test_terminal_hook_status_settles_unbound_requested_rows(env):
 
 def test_terminal_hook_status_never_overwrites_a_dispatched_row(env):
     r, _, _ = env
-    args = {'tasks': [{'execution': 'profile', 'profile': 'claire'}]}
+    args = {'tasks': [{'execution': 'profile', 'profile': 'caseqa'}]}
     pre(r, args)
     r.start(parent_session_id='segment-1', child_session_id='child', child_subagent_id='sa-0-x')
     post(r, {'status': 'dispatched', 'delegation_id': 'deleg-x', 'subagent_ids': ['sa-0-x']}, args)
@@ -887,7 +887,7 @@ def test_completed_hook_status_does_not_force_settle(env):
 
 def test_dispatched_payload_with_completed_hook_binds_normally(env):
     r, _, _ = env
-    args = {'tasks': [{'execution': 'profile', 'profile': 'claire'}]}
+    args = {'tasks': [{'execution': 'profile', 'profile': 'caseqa'}]}
     pre(r, args)
     post(r, {'status': 'dispatched', 'delegation_id': 'deleg-y', 'subagent_ids': ['sa-0-y']}, args, status='completed')
     row = rows(r)[0]

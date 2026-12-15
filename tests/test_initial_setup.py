@@ -150,6 +150,22 @@ def test_initial_inexact_writer_readback_is_partial_not_retry(setup_fixture, mon
     assert result['status'] == 'partial' and len(calls) == 1
 
 
+def test_missing_target_is_manual_without_blocking_installed_profiles(setup_fixture, monkeypatch):
+    service, calls, _, ready = setup_fixture
+    def readiness(owner, name, stored):
+        result = copy.deepcopy(ready)
+        if name == 'p1':
+            result.update(state='missing', files='missing', python='not_enabled', version=None)
+        return result
+    monkeypatch.setattr('model_router.installation.profile_readiness', readiness)
+    missing = native.initial_setup_status(service, 'p1')
+    assert missing['action'] == 'manual' and not missing['eligible']
+    assert missing['reason_codes'] == ['package_missing']
+    assert native.initial_setup_status(service, 'default')['eligible']
+    service.initial_setup_preview(request(service))
+    assert not calls
+
+
 def test_initial_missing_package_with_python_off_is_preserved(setup_fixture):
     service, _, _, ready = setup_fixture
     ready.update(state='missing', files='missing', python='not_enabled')

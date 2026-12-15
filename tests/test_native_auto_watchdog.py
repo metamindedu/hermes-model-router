@@ -7,10 +7,10 @@ def test_mixed_auto_execution_binds_slot_or_ordinary_total(routed, monkeypatch):
     monkeypatch.setattr(nw, '_dispatch_backend', lambda parent: 'model-router-auto')
     routed.watchdog.total_seconds = 29
     tasks = [
-        {'goal': 'malformed task refused alone', 'execution': 'profile', 'profile': 'claire', 'purpose': 'plan'},
+        {'goal': 'malformed task refused alone', 'execution': 'profile', 'profile': 'caseqa', 'purpose': 'plan'},
         {'goal': 'mechanical origin task', 'execution': 'model', 'purpose': 'mechanical'},
         {'goal': 'planning origin task', 'execution': 'model', 'purpose': 'plan'},
-        {'goal': 'specialist work', 'execution': 'profile', 'profile': 'claire'},
+        {'goal': 'specialist work', 'execution': 'profile', 'profile': 'caseqa'},
     ]
     def call():
         assert nw.verify_routed_binding(routed.home, tasks[1]['goal'], 'code-simple', .5)
@@ -30,7 +30,7 @@ def test_same_goal_across_model_and_profile_is_refused_even_with_equal_zero_budg
     monkeypatch.setattr(nw, '_dispatch_backend', lambda parent: 'model-router-auto')
     tasks = [
         {'goal': 'same goal cannot bind to two routes', 'execution': 'model', 'purpose': 'plan', 'total_timeout_seconds': 0},
-        {'goal': 'same goal cannot bind to two routes', 'execution': 'profile', 'profile': 'claire', 'total_timeout_seconds': 0},
+        {'goal': 'same goal cannot bind to two routes', 'execution': 'profile', 'profile': 'caseqa', 'total_timeout_seconds': 0},
     ]
     calls = []
     assert 'error' in json.loads(dispatch(routed, tasks, lambda: calls.append(1)))
@@ -44,7 +44,7 @@ def test_unavailable_model_settings_leave_profile_sibling_to_native_validation(r
     monkeypatch.setattr('model_router.service.Service', Broken)
     tasks = [
         {'goal': 'model refused alone', 'execution': 'model', 'purpose': 'plan'},
-        {'goal': 'explicit specialist task', 'execution': 'profile', 'profile': 'claire'},
+        {'goal': 'explicit specialist task', 'execution': 'profile', 'profile': 'caseqa'},
     ]
     def call():
         assert not nw.verify_routed_binding(routed.home, tasks[0]['goal'], 'design', 10800)

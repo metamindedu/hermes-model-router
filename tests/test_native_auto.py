@@ -12,11 +12,11 @@ from test_native_delegation import env
 def automatic(env, monkeypatch):
     home, service = env
     monkeypatch.setattr('model_router.native_watchdog.verify_routed_binding', lambda *args: True)
-    target = home / 'profiles' / 'claire'
+    target = home / 'profiles' / 'caseqa'
     target.mkdir(parents=True)
     (target / 'config.yaml').write_text('{}')
     config = {'backends': {'model-router-profiles': {'schema': 1, 'profiles': [
-        {'name': 'claire', 'description': 'Specialist fixture'}], 'default': 'claire'}}}
+        {'name': 'caseqa', 'description': 'Specialist fixture'}], 'default': 'caseqa'}}}
     return nd.ModelRouterAutoProvider(home, lambda: service), config, service
 
 
@@ -24,7 +24,7 @@ def test_schema_is_deterministic_and_empty_allowlist_does_not_offer_profile(auto
     provider, config, _ = automatic
     params = provider.task_parameters(config)
     assert params['execution']['enum'] == ['model', 'profile']
-    assert params['profile']['enum'] == ['claire']
+    assert params['profile']['enum'] == ['caseqa']
     assert params == provider.task_parameters(copy.deepcopy(config))
     assert 'provider' not in params and 'model' not in params
     empty = provider.task_parameters({})
@@ -44,17 +44,17 @@ def test_model_uses_origin_slot_and_never_profile(automatic, monkeypatch, purpos
 def test_profile_is_pure_and_never_resolves_slots_or_default_on_omission(automatic):
     provider, config, service = automatic
     service.native_route_config = lambda name: pytest.fail('profile route read a model slot')
-    route = provider.route_task({'execution': 'profile', 'profile': 'claire', 'goal': 'specific profile task'}, config)
-    assert route == {'profile': 'claire', 'label': 'profile:claire'}
+    route = provider.route_task({'execution': 'profile', 'profile': 'caseqa', 'goal': 'specific profile task'}, config)
+    assert route == {'profile': 'caseqa', 'label': 'profile:caseqa'}
     with pytest.raises(DelegationRouteError):
         provider.route_task({'execution': 'profile', 'goal': 'never silently use a default'}, config)
 
 
 @pytest.mark.parametrize('selectors', [
     {}, {'execution': None}, {'execution': []}, {'execution': {}}, {'execution': 'MODEL'},
-    {'execution': 'model'}, {'execution': 'model', 'purpose': 'plan', 'profile': 'claire'},
-    {'execution': 'profile', 'profile': 'claire', 'purpose': 'independent-review'},
-    {'execution': 'profile', 'profile': 'missing'}, {'execution': 'profile', 'profile': '../claire'},
+    {'execution': 'model'}, {'execution': 'model', 'purpose': 'plan', 'profile': 'caseqa'},
+    {'execution': 'profile', 'profile': 'caseqa', 'purpose': 'independent-review'},
+    {'execution': 'profile', 'profile': 'missing'}, {'execution': 'profile', 'profile': '../caseqa'},
 ])
 def test_missing_invalid_or_contradictory_selectors_refuse(automatic, selectors):
     provider, config, _ = automatic
@@ -67,10 +67,10 @@ def test_model_off_is_not_silent_profile_fallback_and_grants_are_rechecked(autom
     service.config['enabled'] = False
     with pytest.raises(DelegationRouteError):
         provider.route_task({'execution': 'model', 'purpose': 'plan', 'goal': 'model off'}, config)
-    task = {'execution': 'profile', 'profile': 'claire', 'goal': 'explicit approved profile'}
-    assert provider.route_task(task, config)['profile'] == 'claire'
+    task = {'execution': 'profile', 'profile': 'caseqa', 'goal': 'explicit approved profile'}
+    assert provider.route_task(task, config)['profile'] == 'caseqa'
     with pytest.raises(DelegationRouteError): provider.route_task(task, {})
-    (service.root / 'profiles/claire/config.yaml').unlink()
+    (service.root / 'profiles/caseqa/config.yaml').unlink()
     with pytest.raises(DelegationRouteError): provider.route_task(task, config)
 
 
@@ -91,7 +91,7 @@ def test_auto_continuation_has_separate_backend_consent(automatic):
     assert not ns.slot_consent_matches('default', 'model-router-auto', 'design', policy['design']['chain'], old['fallbacks']['design']['consent'])
 
 
-@pytest.mark.parametrize('execution,selectors', [('model', {'purpose': 'plan'}), ('profile', {'profile': 'claire'})])
+@pytest.mark.parametrize('execution,selectors', [('model', {'purpose': 'plan'}), ('profile', {'profile': 'caseqa'})])
 @pytest.mark.parametrize('budget', [True, -1, float('nan'), float('inf'), '2'])
 def test_invalid_budgets_refuse_in_both_branches(automatic, execution, selectors, budget):
     provider, config, _ = automatic

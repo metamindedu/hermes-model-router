@@ -94,21 +94,21 @@ def test_duplicate_and_advanced_policy_rejected():
 
 def test_profile_routes_require_exact_existing_unique_names_and_allowlisted_default():
     routes = {'profiles': [{'name': 'default', 'description': 'General'},
-                           {'name': 'claire', 'description': 'Coding'}], 'default': 'claire'}
-    assert ns.validate_profiles(routes, {'default', 'claire'}) == routes
-    for invalid in ('Claire', '../claire', 'missing'):
+                           {'name': 'caseqa', 'description': 'Coding'}], 'default': 'caseqa'}
+    assert ns.validate_profiles(routes, {'default', 'caseqa'}) == routes
+    for invalid in ('Caseqa', '../caseqa', 'missing'):
         bad = copy.deepcopy(routes)
         bad['profiles'][1]['name'] = invalid
         with pytest.raises(ValueError):
-            ns.validate_profiles(bad, {'default', 'claire'})
+            ns.validate_profiles(bad, {'default', 'caseqa'})
     bad = copy.deepcopy(routes)
     bad['default'] = 'missing'
     with pytest.raises(ValueError):
-        ns.validate_profiles(bad, {'default', 'claire'})
+        ns.validate_profiles(bad, {'default', 'caseqa'})
     bad = copy.deepcopy(routes)
     bad['profiles'].append(copy.deepcopy(bad['profiles'][0]))
     with pytest.raises(ValueError):
-        ns.validate_profiles(bad, {'default', 'claire'})
+        ns.validate_profiles(bad, {'default', 'caseqa'})
 
 
 def test_only_owned_keys_are_identified():

@@ -31,7 +31,7 @@ _SCHEMA = """CREATE TABLE async_delegations (
     origin_session_id TEXT NOT NULL DEFAULT ''
 )"""
 
-ROUTE = {'backend': 'model-router-auto', 'label': 'profile:claire', 'provider': 'nous',
+ROUTE = {'backend': 'model-router-auto', 'label': 'profile:caseqa', 'provider': 'nous',
          'model': 'qwen/qwen4-max:free', 'reasoning_effort': 'high', 'service_tier': 'normal'}
 
 
@@ -104,7 +104,7 @@ def rows(r, sid='root'):
 
 def dispatched_profile_child(r, *, automatic=True):
     """The screenshot lifecycle: an async profile delegation whose API calls this origin never sees."""
-    task = {'profile': 'claire'}
+    task = {'profile': 'caseqa'}
     if automatic:
         task['execution'] = 'profile'
     args = {'tasks': [task]}
@@ -121,7 +121,7 @@ def test_report_adopts_exact_unit_task_parent(tmp_path):
     ledger(home)
     with DelegationRouteReports(home) as reports:
         report = reports.report(unit='deleg_9b8c23bb', task_index=0, parent='segment-1', short='sa-0-42a7cfcf')
-    assert report == {'route': {'backend': 'model-router-auto', 'label': 'profile:claire',
+    assert report == {'route': {'backend': 'model-router-auto', 'label': 'profile:caseqa',
                                 'model': 'qwen/qwen4-max:free', 'provider': 'nous'},
                       'model': 'qwen/qwen4-max:free'}
     # Scalars only: no summary, tool trace, tokens or whole record escapes.
@@ -243,7 +243,7 @@ def test_invalid_task_index_types_rejected(tmp_path):
 
 # --- roster integration ----------------------------------------------------
 
-@pytest.mark.parametrize('backend,label', [('model-router-auto', 'profile:claire'), ('model-router-profiles', 'claire')])
+@pytest.mark.parametrize('backend,label', [('model-router-auto', 'profile:caseqa'), ('model-router-profiles', 'caseqa')])
 def test_async_profile_row_adopts_stored_route_report(env, backend, label):
     r, _, home = env
     dispatched_profile_child(r, automatic=backend == 'model-router-auto')
@@ -251,11 +251,11 @@ def test_async_profile_row_adopts_stored_route_report(env, backend, label):
     ledger(home, results=[entry(route={**ROUTE, 'backend': backend, 'label': label})])
     row = rows(r)[0]
     assert row['status'] == 'completed'
-    assert row['observed'] == {'kind': 'profile', 'slot': None, 'profile': 'claire', 'backend': backend,
+    assert row['observed'] == {'kind': 'profile', 'slot': None, 'profile': 'caseqa', 'backend': backend,
                                'model': 'qwen/qwen4-max:free', 'provider': 'nous', 'evidence': 'runtime_reported'}
     # The stored report is route evidence, never the child's own API-hook observation.
     assert row.get('model') is None and row.get('provider') is None
-    assert row['requested'] == {'kind': 'profile', 'profile': 'claire', 'purpose': None, 'slot': None}
+    assert row['requested'] == {'kind': 'profile', 'profile': 'caseqa', 'purpose': None, 'slot': None}
 
 
 def test_adopted_report_is_stable_and_not_requeried(env, monkeypatch):
@@ -289,7 +289,7 @@ def test_api_hook_model_is_not_replaced_by_stored_report(env):
 
 def test_inline_observed_report_is_not_overwritten(env):
     r, _, home = env
-    args = {'tasks': [{'execution': 'profile', 'profile': 'claire'}]}
+    args = {'tasks': [{'execution': 'profile', 'profile': 'caseqa'}]}
     pre(r, args)
     inline = {'results': [{'task_index': 0, 'status': 'completed', 'subagent_id': 'sa-0-42a7cfcf',
                            'route': {**ROUTE, 'model': 'inline/model'}}]}
@@ -316,7 +316,7 @@ def test_unbound_or_model_rows_never_open_the_ledger(env, monkeypatch):
         opens.append(1)
         return original_enter(self)
     monkeypatch.setattr(DelegationRouteReports, '__enter__', spy)
-    pre(r, {'tasks': [{'execution': 'profile', 'profile': 'claire'}]})  # requested only, no delegation id
+    pre(r, {'tasks': [{'execution': 'profile', 'profile': 'caseqa'}]})  # requested only, no delegation id
     assert rows(r)[0]['status'] == 'requested'
     assert opens == []
     assert (home / 'state.db').read_bytes() == b'PRIVATE_UNREADABLE_SENTINEL'
@@ -480,7 +480,7 @@ def test_ledger_reads_do_not_hold_the_hook_lock(env, monkeypatch):
 
 def test_newest_first_and_negative_cache_prevent_starvation(env, monkeypatch):
     r, _, home = env
-    args = {'tasks': [{'execution': 'profile', 'profile': 'claire'}]}
+    args = {'tasks': [{'execution': 'profile', 'profile': 'caseqa'}]}
     for i in range(41):
         pre(r, args, tool_call_id=f'call-{i}')
         post(r, {'status': 'dispatched', 'delegation_id': f'deleg-{i}', 'subagent_ids': [f'sa-{i}']}, args, tool_call_id=f'call-{i}')

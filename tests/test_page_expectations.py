@@ -609,8 +609,8 @@ def test_cli_error_payload_keeps_a_safe_validation_reason():
     assert cli_error_payload(ValueError("the main model of default would not resolve to the submitted route"))["message"] == \
         "the main model of default would not resolve to the submitted route"
     assert cli_error_payload(ServiceError("settings data is unreadable"))["message"] == "settings data is unreadable"
-    external = ExternalChange("claire", "models.main")
+    external = ExternalChange("caseqa", "models.main")
     payload = cli_error_payload(external)
-    assert payload["conflict"] == {"profile": "claire", "field": "models.main"}
+    assert payload["conflict"] == {"profile": "caseqa", "field": "models.main"}
     assert "작업이 완료되지 않았습니다" in payload["message"]
     assert cli_error_payload(ValueError("bad\u0000x"))["message"].startswith("작업이 완료되지 않았습니다")

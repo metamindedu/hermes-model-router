@@ -12,7 +12,7 @@ const helperSource = source.slice(helperStart, helperEnd).replace(/^export\s+/gm
 const helpers = new Function(`${helperSource}\nreturn { deepClone, pageModels, selectAllModelTargets, selectNoModelTargets, reconcileModelTargets, allModelTargetsSelected, invalidatePlanState, scopeFingerprint, copyProfileDraft, toggleName, buildPreviewBody, previewMatchesScope, isPartialReceipt, readableValue }`)()
 
 const sampleProfile = {
-  name: 'claire',
+  name: 'caseqa',
   models: {
     main: { provider: 'anthropic', model: 'claude-sonnet', reasoning: 'medium' },
     delegation: { provider: 'openai', model: 'gpt-mini', reasoning: 'low' },
@@ -37,22 +37,22 @@ test('the retired recommended model presets leave no helper, constant, style or 
 })
 
 test('model targets default to all only when uninitialized and preserve intentional empty selection', () => {
-  const profileNames = ['default', 'claire', 'research', 'claire']
-  assert.deepEqual(helpers.reconcileModelTargets(null, profileNames), ['default', 'claire', 'research'])
-  assert.deepEqual(helpers.selectAllModelTargets(profileNames), ['default', 'claire', 'research'])
+  const profileNames = ['default', 'caseqa', 'research', 'caseqa']
+  assert.deepEqual(helpers.reconcileModelTargets(null, profileNames), ['default', 'caseqa', 'research'])
+  assert.deepEqual(helpers.selectAllModelTargets(profileNames), ['default', 'caseqa', 'research'])
   assert.deepEqual(helpers.selectNoModelTargets(), [])
   assert.deepEqual(helpers.reconcileModelTargets([], profileNames), [])
   assert.deepEqual(helpers.reconcileModelTargets(['research', 'removed', 'default', 'research'], ['default', 'research', 'new']), ['research', 'default'])
-  assert.equal(helpers.allModelTargetsSelected(['research', 'default', 'claire'], profileNames), true)
+  assert.equal(helpers.allModelTargetsSelected(['research', 'default', 'caseqa'], profileNames), true)
   assert.equal(helpers.allModelTargetsSelected([], profileNames), false)
 })
 
 test('bulk model targets remain separate from routing scope in both all and none preview payloads', () => {
   const draft = helpers.copyProfileDraft(sampleProfile)
-  const available = ['default', 'claire', 'research']
+  const available = ['default', 'caseqa', 'research']
   const routingProfiles = ['default']
-  const allPayload = helpers.buildPreviewBody(8, 'claire', draft, helpers.selectAllModelTargets(available), routingProfiles)
-  const nonePayload = helpers.buildPreviewBody(8, 'claire', draft, helpers.selectNoModelTargets(), routingProfiles)
+  const allPayload = helpers.buildPreviewBody(8, 'caseqa', draft, helpers.selectAllModelTargets(available), routingProfiles)
+  const nonePayload = helpers.buildPreviewBody(8, 'caseqa', draft, helpers.selectNoModelTargets(), routingProfiles)
   assert.deepEqual(allPayload.model_targets, available)
   assert.deepEqual(nonePayload.model_targets, [])
   assert.deepEqual(allPayload.routing_profiles, routingProfiles)
@@ -62,11 +62,11 @@ test('bulk model targets remain separate from routing scope in both all and none
 })
 
 test('bulk target actions invalidate pending previews and their prior confirmation generation', () => {
-  const preview = { scopeKey: 'scope-a', generation: 12, profile: 'claire' }
-  assert.equal(helpers.previewMatchesScope(preview, 'scope-a', 12, 'claire'), true)
+  const preview = { scopeKey: 'scope-a', generation: 12, profile: 'caseqa' }
+  assert.equal(helpers.previewMatchesScope(preview, 'scope-a', 12, 'caseqa'), true)
   const invalidated = helpers.invalidatePlanState(12)
   assert.deepEqual(invalidated, { generation: 13, preview: null, previewPending: false, reviewed: false })
-  assert.equal(helpers.previewMatchesScope(preview, 'scope-a', invalidated.generation, 'claire'), false)
+  assert.equal(helpers.previewMatchesScope(preview, 'scope-a', invalidated.generation, 'caseqa'), false)
   // Every target action goes through one setter that drops the pending plan and never touches membership.
   const setter = source.match(/const setSectionTargets = next => \{([\s\S]*?)\n  \}/)
   assert.ok(setter, 'setSectionTargets missing')
@@ -90,46 +90,46 @@ test('profile draft cloning preserves every model and route field without aliasi
 
 test('preview payload carries full draft and keeps model targets separate from routing profiles', () => {
   const draft = helpers.copyProfileDraft(sampleProfile)
-  const modelTargets = ['claire', 'research']
-  const routingProfiles = ['default', 'claire']
-  const payload = helpers.buildPreviewBody(17, 'claire', draft, modelTargets, routingProfiles)
+  const modelTargets = ['caseqa', 'research']
+  const routingProfiles = ['default', 'caseqa']
+  const payload = helpers.buildPreviewBody(17, 'caseqa', draft, modelTargets, routingProfiles)
   assert.deepEqual(payload, {
     expected_revision: 17,
-    profile: 'claire',
+    profile: 'caseqa',
     // The delegation role is never sent: each target keeps its own stored delegation model.
     models: helpers.pageModels(sampleProfile.models),
-    model_targets: ['claire', 'research'],
+    model_targets: ['caseqa', 'research'],
     routing: sampleProfile.routing,
-    routing_profiles: ['default', 'claire']
+    routing_profiles: ['default', 'caseqa']
   })
   payload.models.main.model = 'mutated'
   payload.routing.slots.design.custom.provider = 'mutated'
   payload.model_targets.push('later')
   assert.equal(draft.models.main.model, 'claude-sonnet')
   assert.equal(draft.routing.slots.design.custom.provider, 'openai')
-  assert.deepEqual(modelTargets, ['claire', 'research'])
+  assert.deepEqual(modelTargets, ['caseqa', 'research'])
 })
 
 test('scope identity changes across connection, profile, and gateway changes', () => {
   const base = helpers.scopeFingerprint('local', 'default', 'open')
   assert.notEqual(helpers.scopeFingerprint('remote', 'default', 'open'), base)
-  assert.notEqual(helpers.scopeFingerprint('local', 'claire', 'open'), base)
+  assert.notEqual(helpers.scopeFingerprint('local', 'caseqa', 'open'), base)
   assert.notEqual(helpers.scopeFingerprint('local', 'default', 'connecting'), base)
 })
 
 test('checkbox selection remains a unique independent profile list', () => {
-  assert.deepEqual(helpers.toggleName(['default', 'claire', 'claire'], 'claire', false), ['default'])
-  assert.deepEqual(helpers.toggleName(['default'], 'claire', true), ['default', 'claire'])
+  assert.deepEqual(helpers.toggleName(['default', 'caseqa', 'caseqa'], 'caseqa', false), ['default'])
+  assert.deepEqual(helpers.toggleName(['default'], 'caseqa', true), ['default', 'caseqa'])
   assert.deepEqual(helpers.toggleName([], 'default', true), ['default'])
 })
 
 test('pending preview is valid only for its captured scope, generation, and profile', () => {
-  const preview = { scopeKey: 'scope-a', generation: 8, profile: 'claire' }
-  assert.equal(helpers.previewMatchesScope(preview, 'scope-a', 8, 'claire'), true)
-  assert.equal(helpers.previewMatchesScope(preview, 'scope-b', 8, 'claire'), false)
-  assert.equal(helpers.previewMatchesScope(preview, 'scope-a', 9, 'claire'), false)
+  const preview = { scopeKey: 'scope-a', generation: 8, profile: 'caseqa' }
+  assert.equal(helpers.previewMatchesScope(preview, 'scope-a', 8, 'caseqa'), true)
+  assert.equal(helpers.previewMatchesScope(preview, 'scope-b', 8, 'caseqa'), false)
+  assert.equal(helpers.previewMatchesScope(preview, 'scope-a', 9, 'caseqa'), false)
   assert.equal(helpers.previewMatchesScope(preview, 'scope-a', 8, 'default'), false)
-  assert.equal(helpers.previewMatchesScope(null, 'scope-a', 8, 'claire'), false)
+  assert.equal(helpers.previewMatchesScope(null, 'scope-a', 8, 'caseqa'), false)
 })
 
 test('partial apply receipts are distinguishable and safe model values are readable', () => {

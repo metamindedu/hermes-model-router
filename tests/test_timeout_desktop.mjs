@@ -39,7 +39,7 @@ const profile = (name, timeouts = timeoutDto()) => ({
     main: route('provider', `${name}-main`),
     delegation: route('provider', `${name}-delegate`)
   },
-  routing: { enabled: name === 'claire', slots: {} },
+  routing: { enabled: name === 'caseqa', slots: {} },
   fallbacks: {
     native: { managed: true, editable: true, enabled: false, chain: [], actual_chain: [], drift: false, warnings: [], consent: null },
     delegation: { managed: false, editable: true, mode: 'default', chain: [], actual_mode: 'default', actual_chain: [], drift: false, warnings: [], consent: null }
@@ -49,7 +49,7 @@ const profile = (name, timeouts = timeoutDto()) => ({
 })
 const statusFixture = (overrides = {}) => ({
   revision: 12,
-  current_profile: 'claire',
+  current_profile: 'caseqa',
   fallback_capabilities: {
     native_trigger: 'hermes_runtime',
     native_execution: 'continue_conversation',
@@ -57,7 +57,7 @@ const statusFixture = (overrides = {}) => ({
   },
   profiles: [
     profile('default', timeoutDto({ revision: 3, slot_seconds: {} })),
-    profile('claire', timeoutDto({ revision: 8 })),
+    profile('caseqa', timeoutDto({ revision: 8 })),
     profile('other', timeoutDto({ revision: 11, delegate_total_seconds: 12, slot_seconds: { 'code-simple': 600 } }))
   ],
   ...overrides
@@ -79,7 +79,7 @@ function text(node) {
 function harness(initial = statusFixture()) {
   let data = initial, cursor = 0, dirty = false, tree
   const hooks = [], effects = [], calls = []
-  const state = Object.fromEntries(Object.entries({ profile: 'claire', connectionId: 'local', gateway: 'open' })
+  const state = Object.fromEntries(Object.entries({ profile: 'caseqa', connectionId: 'local', gateway: 'open' })
     .map(([key, value]) => [key, { value, get() { return this.value } }]))
   let responder = operation => operation === 'preview' || operation === 'fallback-preview'
     ? { plan_id: 'timeout-plan', changes: [], warnings: [] }
@@ -181,12 +181,12 @@ const globalSave = h => h.click('global-save')
 const preview = h => h.calls.find(call => call.operation === 'preview')
 const everyTarget = values => [
   { profile: 'default', expected_revision: 3, ...values },
-  { profile: 'claire', expected_revision: 8, ...values },
+  { profile: 'caseqa', expected_revision: 8, ...values },
   { profile: 'other', expected_revision: 11, ...values }
 ]
 
 test('timeout DTOs are schema 3 only and fail closed on anything else', () => {
-  const supported = profile('claire')
+  const supported = profile('caseqa')
   assert.equal(helpers.validTimeoutsDto(supported.timeouts), true)
   assert.deepEqual(helpers.copyProfileDraft(supported).timeouts, {
     schema: 3, revision: 8, editable: true, default_slot_seconds: 7200,
@@ -268,7 +268,7 @@ test('the default shown follows default_slot_seconds from the status', () => {
 
 test('an unsupported timeout DTO stays blank, disabled, and absent from the whole-page save', async () => {
   const data = statusFixture()
-  delete data.profiles.find(row => row.name === 'claire').timeouts
+  delete data.profiles.find(row => row.name === 'caseqa').timeouts
   const h = harness(data)
   assert.equal(h.byId('delegate-total-minutes').props.value, '')
   assert.equal(h.byId('slot-timeout-design').props.value, '')
@@ -383,7 +383,7 @@ test('unchanged limits are omitted; edits copy the loaded source values with tar
 
 test('read-only supported DTO displays actual values but cannot edit or add timeout_updates', async () => {
   const data = statusFixture()
-  data.profiles.find(row => row.name === 'claire').timeouts.editable = false
+  data.profiles.find(row => row.name === 'caseqa').timeouts.editable = false
   const h = harness(data)
   assert.equal(h.byId('delegate-total-minutes').props.value, 0)
   assert.equal(h.byId('slot-timeout-design').props.value, 90)
@@ -412,7 +412,7 @@ test('timeout revision replacement blocks overwrite until explicit refresh estab
   const h = harness()
   h.input('slot-timeout-design', '100')
   const next = structuredClone(h.data())
-  const row = next.profiles.find(item => item.name === 'claire')
+  const row = next.profiles.find(item => item.name === 'caseqa')
   row.timeouts.revision = 9
   row.timeouts.delegate_total_seconds = 5
   row.timeouts.slot_seconds = { 'code-complex': 1200 }
@@ -432,7 +432,7 @@ test('timeout revision replacement blocks overwrite until explicit refresh estab
   await h.flush()
   assert.deepEqual(preview(h).body.timeout_updates, [
     { profile: 'default', expected_revision: 3, delegate_total_seconds: 360, slot_seconds: { 'code-complex': 1200 } },
-    { profile: 'claire', expected_revision: 9, delegate_total_seconds: 360, slot_seconds: { 'code-complex': 1200 } },
+    { profile: 'caseqa', expected_revision: 9, delegate_total_seconds: 360, slot_seconds: { 'code-complex': 1200 } },
     { profile: 'other', expected_revision: 11, delegate_total_seconds: 360, slot_seconds: { 'code-complex': 1200 } }
   ])
 })
@@ -448,7 +448,7 @@ test('immutable timeout save snapshot does not drift and incoming revision chang
   const captured = structuredClone(h.calls[0].body)
   assert.deepEqual(captured.timeout_updates, everyTarget({ delegate_total_seconds: 0, slot_seconds: { design: 5400, 'code-simple': 540000 } }))
   const newer = structuredClone(h.data())
-  newer.profiles.find(row => row.name === 'claire').timeouts.revision = 9
+  newer.profiles.find(row => row.name === 'caseqa').timeouts.revision = 9
   h.setData(newer)
   h.render()
   assert.deepEqual(h.calls[0].body, captured)
@@ -480,7 +480,7 @@ test('the model section save of conversation spare models does not copy or save 
   const h = harness()
   h.input('slot-timeout-design', '9999')
   const newer = structuredClone(h.data())
-  newer.profiles.find(row => row.name === 'claire').timeouts.revision = 9
+  newer.profiles.find(row => row.name === 'caseqa').timeouts.revision = 9
   h.setData(newer)
   h.render()
   assert.equal(h.byId('slot-timeout-design').props.disabled, true)
@@ -492,13 +492,13 @@ test('the model section save of conversation spare models does not copy or save 
   assert.deepEqual(h.calls.map(call => call.operation), ['fallback-preview', 'apply'])
   const body = h.calls[0].body
   assert.equal('timeout_updates' in body, false)
-  assert.deepEqual(body.updates.map(update => update.profile), ['claire'])
+  assert.deepEqual(body.updates.map(update => update.profile), ['caseqa'])
 })
 
 test('fractional and large stored seconds are sent back exactly while another field is edited', async () => {
   for (const stored of [1e100, Number.MAX_SAFE_INTEGER, 123.456]) {
     const data = statusFixture()
-    const sourceRow = data.profiles.find(row => row.name === 'claire')
+    const sourceRow = data.profiles.find(row => row.name === 'caseqa')
     sourceRow.timeouts.delegate_total_seconds = 123.456
     sourceRow.timeouts.slot_seconds = { design: stored }
     const h = harness(data)
@@ -506,7 +506,7 @@ test('fractional and large stored seconds are sent back exactly while another fi
     h.input('slot-timeout-code-complex', '15')
     globalSave(h)
     await h.flush()
-    const update = preview(h).body.timeout_updates.find(item => item.profile === 'claire')
+    const update = preview(h).body.timeout_updates.find(item => item.profile === 'caseqa')
     assert.equal(update.delegate_total_seconds, 123.456)
     assert.deepEqual(update.slot_seconds, { design: stored, 'code-complex': 900 })
   }
@@ -516,7 +516,7 @@ test('custom slots get their own field; a stored limit of a slot that is no long
   const data = statusFixture()
   data.slot_capabilities = { schema: 1, slots: SLOT_IDS, purposes: {}, follows: ['main', 'custom'], blocking_profiles: [], custom_slots_supported: true,
     custom_slot_limit: 4, custom_slots: [{ id: 'custom:3d', label: '3D 작업', description: 'Blender Python 코드와 렌더 결과 검수' }] }
-  data.profiles.find(row => row.name === 'claire').timeouts.slot_seconds = { design: 5400, 'custom:gone': 60 }
+  data.profiles.find(row => row.name === 'caseqa').timeouts.slot_seconds = { design: 5400, 'custom:gone': 60 }
   const h = harness(data)
   const field = h.byId('slot-timeout-custom:3d')
   assert.equal(field.props['aria-label'], '3D 작업 · 사용자지정 (분)')
@@ -531,7 +531,7 @@ test('custom slots get their own field; a stored limit of a slot that is no long
 
 test('helpers: full and partial updates, a cleared slot as null, and every refusal', () => {
   const dto = timeoutDto()
-  const draft = helpers.copyProfileDraft(profile('claire', dto)).timeouts
+  const draft = helpers.copyProfileDraft(profile('caseqa', dto)).timeouts
   const baseline = helpers.copyTimeoutBaseline(dto)
   assert.equal(helpers.timeoutDraftChanged(draft, baseline), false)
   assert.deepEqual(helpers.changedTimeoutFields(draft, baseline), [])
@@ -540,36 +540,36 @@ test('helpers: full and partial updates, a cleared slot as null, and every refus
   const changed = { ...draft, delegate_total_minutes: '0.5', slot_minutes: { design: '1e100', 'code-simple': '' } }
   assert.deepEqual(helpers.changedTimeoutFields(changed, baseline), ['delegate_total_seconds', 'slot:design'])
   assert.equal(helpers.timeoutFieldLabels(helpers.changedTimeoutFields(changed, baseline)), '일반 위임·설계')
-  assert.deepEqual(helpers.buildTimeoutUpdate('claire', changed, baseline, dto), {
+  assert.deepEqual(helpers.buildTimeoutUpdate('caseqa', changed, baseline, dto), {
     changed: true,
-    update: { profile: 'claire', expected_revision: 8, delegate_total_seconds: 30, slot_seconds: { design: 6e101 } },
+    update: { profile: 'caseqa', expected_revision: 8, delegate_total_seconds: 30, slot_seconds: { design: 6e101 } },
     error: ''
   })
   const cleared = { ...draft, slot_minutes: { design: '' } }
   const fields = helpers.changedTimeoutFields(cleared, baseline)
   assert.deepEqual(fields, ['slot:design'])
-  assert.deepEqual(helpers.buildTimeoutUpdate('claire', cleared, baseline, dto, fields, true).update,
-    { profile: 'claire', expected_revision: 8, slot_seconds: { design: null } })
-  assert.deepEqual(helpers.buildTimeoutUpdate('claire', cleared, baseline, dto).update,
-    { profile: 'claire', expected_revision: 8, delegate_total_seconds: 0, slot_seconds: {} }, 'full form: the slot is left out')
-  assert.deepEqual(helpers.timeoutUpdateFields({ profile: 'claire', expected_revision: 8, slot_seconds: { design: null } }), ['slot:design'])
+  assert.deepEqual(helpers.buildTimeoutUpdate('caseqa', cleared, baseline, dto, fields, true).update,
+    { profile: 'caseqa', expected_revision: 8, slot_seconds: { design: null } })
+  assert.deepEqual(helpers.buildTimeoutUpdate('caseqa', cleared, baseline, dto).update,
+    { profile: 'caseqa', expected_revision: 8, delegate_total_seconds: 0, slot_seconds: {} }, 'full form: the slot is left out')
+  assert.deepEqual(helpers.timeoutUpdateFields({ profile: 'caseqa', expected_revision: 8, slot_seconds: { design: null } }), ['slot:design'])
   assert.equal(helpers.timeoutRevisionMatches(baseline, timeoutDto({ revision: 9 })), false)
-  assert.match(helpers.buildTimeoutUpdate('claire', changed, baseline, timeoutDto({ revision: 9 })).error, /revision/)
-  assert.match(helpers.buildTimeoutUpdate('claire', { ...changed, slot_minutes: { design: '1e308' } }, baseline, dto).error, /초 단위로 변환/)
-  assert.match(helpers.buildTimeoutUpdate('claire', { ...changed, delegate_total_minutes: true }, baseline, dto).error, /분 단위/)
+  assert.match(helpers.buildTimeoutUpdate('caseqa', changed, baseline, timeoutDto({ revision: 9 })).error, /revision/)
+  assert.match(helpers.buildTimeoutUpdate('caseqa', { ...changed, slot_minutes: { design: '1e308' } }, baseline, dto).error, /초 단위로 변환/)
+  assert.match(helpers.buildTimeoutUpdate('caseqa', { ...changed, delegate_total_minutes: true }, baseline, dto).error, /분 단위/)
   const readOnly = timeoutDto({ editable: false })
-  const locked = helpers.buildTimeoutUpdate('claire', { ...helpers.copyProfileDraft(profile('claire', readOnly)).timeouts, delegate_total_minutes: '1' }, helpers.copyTimeoutBaseline(readOnly), readOnly)
+  const locked = helpers.buildTimeoutUpdate('caseqa', { ...helpers.copyProfileDraft(profile('caseqa', readOnly)).timeouts, delegate_total_minutes: '1' }, helpers.copyTimeoutBaseline(readOnly), readOnly)
   assert.equal(locked.update, null)
   assert.match(locked.error, /읽기 전용/)
   const rows = statusFixture().profiles
   rows[2].timeouts.editable = false
   rows[0].timeouts = timeoutDto({ schema: 2 })
-  assert.deepEqual(helpers.eligibleTimeoutTargets(rows), ['claire'])
-  const many = helpers.buildTimeoutUpdates('claire', cleared, ['claire', 'other'],
-    { claire: baseline, other: helpers.copyTimeoutBaseline(timeoutDto({ revision: 11 })) }, { claire: dto, other: timeoutDto({ revision: 11 }) }, fields, true)
-  assert.deepEqual(many, { updates: [{ profile: 'claire', expected_revision: 8, slot_seconds: { design: null } }, { profile: 'other', expected_revision: 11, slot_seconds: { design: null } }], errors: [] })
-  const stale = helpers.buildTimeoutUpdates('claire', cleared, ['claire', 'other'],
-    { claire: baseline, other: helpers.copyTimeoutBaseline(timeoutDto({ revision: 11 })) }, { claire: dto, other: timeoutDto({ revision: 12 }) }, fields, true)
+  assert.deepEqual(helpers.eligibleTimeoutTargets(rows), ['caseqa'])
+  const many = helpers.buildTimeoutUpdates('caseqa', cleared, ['caseqa', 'other'],
+    { caseqa: baseline, other: helpers.copyTimeoutBaseline(timeoutDto({ revision: 11 })) }, { caseqa: dto, other: timeoutDto({ revision: 11 }) }, fields, true)
+  assert.deepEqual(many, { updates: [{ profile: 'caseqa', expected_revision: 8, slot_seconds: { design: null } }, { profile: 'other', expected_revision: 11, slot_seconds: { design: null } }], errors: [] })
+  const stale = helpers.buildTimeoutUpdates('caseqa', cleared, ['caseqa', 'other'],
+    { caseqa: baseline, other: helpers.copyTimeoutBaseline(timeoutDto({ revision: 11 })) }, { caseqa: dto, other: timeoutDto({ revision: 12 }) }, fields, true)
   assert.deepEqual(stale.updates, [])
   assert.match(stale.errors.join(' '), /other 프로필의 시간 제한 revision/)
 })
